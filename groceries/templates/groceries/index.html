@@ -1,43 +1,55 @@
 {% extends "base.html" %}
 {% load static %}
 {% block title %}Shopping List{% endblock %}
-{% block body_class %}starter-page{% endblock %}
+{% block body_class %}gl-page{% endblock %}
 {% block extra_head %}
+<link rel="stylesheet" href="{% static 'groceries/app.css' %}">
 <script>
-  (() => {
-    const param = new URLSearchParams(window.location.search).get("clawpilotTheme");
-    const theme =
-      param || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
-    document.documentElement.setAttribute("data-theme", theme);
+  // The hub's night theme (18:00-06:00); ?theme=day|night pins it.
+  (function () {
+    var p = new URLSearchParams(location.search).get('theme');
+    var h = new Date().getHours();
+    var night = p ? p === 'night' : (h >= 18 || h < 6);
+    document.documentElement.classList.toggle('theme-night', night);
   })();
 </script>
-<link rel="stylesheet" href="{% static 'groceries/app.css' %}">
 {% endblock %}
 {% block content %}
-<main class="starter" data-state-url="{% url 'groceries_state' %}"
-      data-control-url="{% url 'groceries_control' %}">
+{% if not admin %}
+<main class="gl gl-signin" id="gl-signin">
+  <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="10.5" width="14" height="9.5" rx="2" stroke="currentColor" stroke-width="2" fill="none"/><path d="M8.5 10.5V8a3.5 3.5 0 0 1 7 0v2.5" stroke="currentColor" stroke-width="2" fill="none"/></svg>
+  <h1>Sign in to see the shopping list</h1>
+  <p>Only the family's hub accounts can see and change it.</p>
+  <a class="gl-btn" target="_top" href="/accounts/login/?next=/apps/groceries/">Sign in</a>
+</main>
+{% else %}
+<main class="gl" id="gl"
+      data-state-url="{% url 'groceries_state' %}"
+      data-suggest-url="{% url 'groceries_suggest' %}"
+      data-act-url="{% url 'groceries_act' %}"
+      data-configured="{{ configured|yesno:'1,0' }}">
+  {% csrf_token %}
   <h1 class="visually-hidden">Shopping List</h1>
-  <div class="starter-notice">Starter example &middot; No real equipment connected</div>
-  <div class="starter-error" role="alert" hidden></div>
-  <article class="starter-card" aria-busy="true">
-    <p class="starter-label">DEVICE</p>
-    <h2 id="device-name">Loading device...</h2>
-    <p class="starter-state" role="status">Connecting...</p>
-    <p class="starter-detail">Account and device configuration belong in the hub's admin settings.</p>
-    <button class="starter-button" id="device-control" disabled>Loading...</button>
-    <p class="starter-permission"></p>
-  </article>
-  <dialog aria-labelledby="confirm-title" id="action-dialog">
-    <form method="dialog">
-      <h2 id="confirm-title">Change example device?</h2>
-      <p class="starter-confirm-detail"></p>
-      <div class="starter-actions">
-        <button class="starter-button secondary" value="cancel">Cancel</button>
-        <button class="starter-button" id="action-confirm" value="confirm">Confirm</button>
-      </div>
-    </form>
-  </dialog>
-  <form hidden>{% csrf_token %}</form>
+  <nav class="gl-tabs" id="gl-tabs" aria-label="Lists"></nav>
+  <div class="gl-add" id="gl-addbar">
+    <label class="gl-in" for="gl-input">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" fill="none"/></svg>
+      <input id="gl-input" type="text" autocomplete="off" enterkeyhint="done" maxlength="1000"
+             placeholder="Add an item…" aria-label="Add an item" role="combobox" aria-expanded="false" aria-controls="gl-sug">
+    </label>
+    <button class="gl-btn" id="gl-addbtn" type="button">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" fill="none"/></svg>Add</button>
+    <div class="gl-sug" id="gl-sug" role="listbox" hidden></div>
+  </div>
+  <div class="gl-stale" id="gl-stale" hidden>
+    <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5" stroke="currentColor" stroke-width="2" fill="none"/><path d="M12 7.5V12l3 2" stroke="currentColor" stroke-width="2" stroke-linecap="round" fill="none"/></svg>Not updating</div>
+  <div id="gl-notes" aria-live="polite"></div>
+  <div class="gl-cats" id="gl-cats"></div>
+  <section class="gl-x" id="gl-x" hidden></section>
+  <div class="gl-dim" id="gl-dim" hidden></div>
+  <div class="gl-pop" id="gl-pop" role="dialog" aria-modal="true" hidden></div>
+  <div class="gl-snack" id="gl-snack" role="status" hidden></div>
 </main>
 <script src="{% static 'groceries/app.js' %}" defer></script>
+{% endif %}
 {% endblock %}

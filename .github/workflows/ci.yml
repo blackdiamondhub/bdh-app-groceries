@@ -10,3 +10,5 @@ jobs:
     uses: blackdiamondhub/bdh-sdk/.github/workflows/app-ci.yml@v0
     with:
       app_id: groceries
+      # The hub pins a beta SDK; a beta app needs sdk_ref at or above that pin (bdh-sdk#126).
+      sdk_ref: v0.66.0b2

@@ -5,11 +5,15 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "bdh-app-groceries"
 version = "0.1.0b1"
-description = "BlackDiamondHub app: groceries"
+description = "BlackDiamondHub app: the family's OurGroceries shopping lists"
 readme = "README.md"
 requires-python = ">=3.11"
 license = {text = "MIT"}
-dependencies = ["bdh-sdk>=0.60,<1"]
+dependencies = [
+    "bdh-sdk>=0.66.0b2,<1",
+    "ourgroceries==1.7.0",
+    "aiohttp>=3.9",
+]
 
 [project.urls]
 Source = "https://github.com/blackdiamondhub/bdh-app-groceries"
