@@ -26,6 +26,8 @@ LIST_PARAM = {"type": "string", "maxLength": 80,
               "description": "The list's name if the user named one; leave out for the shopping list."}
 PRIMARY_WORDS = {"", "list", "the list", "shopping", "shopping list", "the shopping list", "groceries",
                  "grocery", "grocery list", "the grocery list", "groceries list", "my list", "my shopping list"}
+PRIMARY_NORMS = {_n for _n in (re.sub(r"[^\w]", "", re.sub(r"\s+list$", "", re.sub(r"^(the|my|our)\s+", "", w)))
+                               for w in PRIMARY_WORDS) if _n}
 
 
 def tools(mode=None):
@@ -70,21 +72,22 @@ def _or(names):
 def _which(view, spoken):
     """The shown list ``spoken`` names.
 
-    A list's own name wins (a list called "Groceries" that isn't the primary
-    is still "groceries"); then the primary's aliases ("the list",
-    "groceries", ...); then a partial name, which must fit one list only.
+    The primary's reserved names ("the list", "groceries", "shopping list",
+    ...) always mean the primary, even when another list is literally called
+    "Groceries". Then a list's own name; then a partial name, which must fit
+    one list only.
     """
     if not view["shown"]:
         raise ToolError(NO_LISTS)
     said = model.key(spoken or "")
     want = _norm(said)
+    if said in PRIMARY_WORDS or want in PRIMARY_NORMS or not want:
+        return view["primary"]
     try:
         hit = model.unique(view["shown"], (lambda n: model.key(n) == said or (want and _norm(n) == want),),
                            lambda l: l["name"])
         if hit is not None:
             return hit
-        if said in PRIMARY_WORDS or not want:
-            return view["primary"]
         hit = model.unique(view["shown"], (lambda n: bool(_norm(n)) and (want in _norm(n) or _norm(n) in want),),
                            lambda l: l["name"])
     except model.Ambiguous as many:

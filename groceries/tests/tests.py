@@ -77,6 +77,12 @@ class FakeOG:
             raise asyncio.TimeoutError()
         if mode == "error":
             return {"error": "Refused"}
+        if mode == "negative":
+            return {"success": False}  # a "no" that names no error; nothing changed
+        if mode == "empty":
+            return {}
+        if mode == "phantom":
+            return {"command": "insertItem", "itemId": "ghost"}  # says yes, nothing changed
         answer = change()
         if mode == "lost":
             raise asyncio.TimeoutError()
@@ -403,7 +409,9 @@ class ServiceTests(Fresh, TestCase):
         self.assertNotIn("apples", self.fake.values("L1"))
         self.assertIn("apples", self.fake.values("L2"))
         self.assertEqual(self.fake.writes, [("add", "L2", "apples", "c1"), ("remove", "L1", "i1")])
-        self.assertEqual(done["undo"]["target"], {"list": "L2", "prior": "absent", "id": "n101", "created_id": "n101"})
+        self.assertEqual(done["undo"], {"source": {"list": "L1", "id": "i1", "value": "apples", "cat": "c1",
+                                                   "crossed": False},
+                                        "target": {"list": "L2", "id": "n101"}})
 
     def test_move_keeps_an_uncategorized_item_uncategorized(self):
         service.save_choice(["L1", "L2"], "L2", service.overview()[0])
@@ -424,28 +432,65 @@ class ServiceTests(Fresh, TestCase):
         self.assertNotIn("apples", self.fake.values("L2"))
         self.assertEqual([w[0] for w in self.fake.writes], ["add", "add"])
 
-    def test_move_add_with_no_answer_and_nothing_added_is_unknown_and_leaves_the_source(self):
+    def test_move_never_deletes_the_source_without_seeing_the_target_row(self):
+        # A "no" with no error, an empty answer, a "yes" naming an id that never
+        # appears, no answer at all: the source is left alone every time.
         self._two()
-        self.fake.fail["add"] = "timeout"
+        for mode in ("negative", "empty", "phantom", "timeout"):
+            self.fake.writes.clear()
+            self.fake.fail["add"] = mode
+            with self.assertRaises(cloud.Unknown, msg=mode):
+                service.move("i1", "L1", "L2")
+            self.assertIn("apples", self.fake.values("L1"), mode)
+            self.assertNotIn("apples", self.fake.values("L2"), mode)
+            self.assertEqual([w[0] for w in self.fake.writes], ["add"], mode)
+
+    def test_move_whose_target_cant_be_read_back_leaves_the_source(self):
+        self._two()
+        real = self.fake.get_list_items
+
+        async def blind_after_add(list_id):
+            if list_id == "L2" and any(w[0] == "add" for w in self.fake.writes):
+                raise cloud.HttpStatus(503)
+            return await real(list_id)
+
+        self.fake.get_list_items = blind_after_add
         with self.assertRaises(cloud.Unknown):
             service.move("i1", "L1", "L2")
         self.assertIn("apples", self.fake.values("L1"))
-        self.assertEqual([w[0] for w in self.fake.writes], ["add"])
+        self.assertNotIn("remove", [w[0] for w in self.fake.writes])
 
-    def test_move_add_done_but_answer_lost_still_moves(self):
+    def test_move_whose_uncross_doesnt_show_leaves_the_source(self):
+        self._two()
+        self.fake.lists["L2"]["items"].append(raw("h9", "apples", "c1", 500))
+        self.fake.fail["uncross"] = "negative"
+        with self.assertRaises(cloud.Unknown):
+            service.move("i1", "L1", "L2")
+        self.assertIn("apples", self.fake.values("L1"))
+        self.assertIn("apples", self.fake.values("L2", crossed=True))
+
+    def test_move_add_done_but_answer_lost_moves_without_undo(self):
         self._two()
         self.fake.fail["add"] = "lost"
         done = service.move("i1", "L1", "L2")
         self.assertEqual(done["result"], "moved")
-        self.assertEqual(done["undo"]["target"]["created_id"], "n101")
+        self.assertIsNone(done["undo"])  # the row is there, but nothing says it's ours
+
+    def test_move_with_no_id_in_the_answer_moves_without_undo(self):
+        self._two()
+        self.fake.id_in_answer = False
+        done = service.move("i1", "L1", "L2")
+        self.assertEqual(done["result"], "moved")
+        self.assertIsNone(done["undo"])
 
     def test_move_with_a_refused_delete_is_partial(self):
         self._two()
-        for mode in ("reject", "error", "timeout"):
+        for mode in ("reject", "error", "timeout", "negative"):
             self.fake.lists["L2"]["items"] = []
             self.fake.fail["remove"] = mode
             done = service.move("i1", "L1", "L2")
             self.assertEqual(done["result"], "partial", mode)
+            self.assertIsNone(done["undo"], mode)
             self.assertEqual(done["from"]["name"], "Groceries")
             self.assertIn("apples", self.fake.values("L1"))
             self.assertIn("apples", self.fake.values("L2"))
@@ -469,26 +514,27 @@ class ServiceTests(Fresh, TestCase):
         self.fake.get_list_items = after_delete
         self.assertEqual(service.move("i1", "L1", "L2")["result"], "unsure")
 
-    def test_move_to_a_list_where_it_is_already_active(self):
+    def test_move_to_a_list_where_it_is_already_active_has_no_undo(self):
         self._two()
         self.fake.lists["L2"]["items"].append(raw("h9", "Apples", "c9"))
         done = service.move("i1", "L1", "L2")
         self.assertEqual(done["result"], "moved")
         self.assertEqual([w[0] for w in self.fake.writes], ["remove"])
         self.assertEqual(self.fake.find("L2", "Apples")[0]["categoryId"], "c9")  # keeps its own
-        self.assertEqual(done["undo"]["target"]["prior"], "active")
+        self.assertIsNone(done["undo"])
 
-    def test_move_to_a_list_where_it_is_crossed_off_puts_it_back(self):
+    def test_move_to_a_list_where_it_is_crossed_off_puts_it_back_with_no_undo(self):
         self._two()
         self.fake.lists["L2"]["items"].append(raw("h9", "apples", "c1", 500))
         done = service.move("i1", "L1", "L2")
         self.assertEqual([w[:3] for w in self.fake.writes], [("uncross", "L2", "h9"), ("remove", "L1", "i1")])
         self.assertEqual(self.fake.values("L2").count("apples"), 1)
-        self.assertEqual(done["undo"]["target"]["prior"], "crossed")
+        self.assertIsNone(done["undo"])
 
-    def test_undo_a_move_to_an_absent_target_deletes_only_what_it_created(self):
+    def test_undo_restores_the_source_row_as_it_was_and_deletes_only_the_created_row(self):
         self._two()
         done = service.move("x2", "L1", "L2")  # bananas, crossed off, Produce
+        created = done["undo"]["target"]["id"]
         self.fake.writes.clear()
         back = service.unmove(done["undo"])
         self.assertEqual(back["result"], "undone")
@@ -497,62 +543,45 @@ class ServiceTests(Fresh, TestCase):
         self.assertEqual(len(restored), 1)
         self.assertIn("crossedOffAt", restored[0])  # crossed off, as it was
         self.assertEqual(restored[0]["categoryId"], "c1")
-        self.assertIn(("remove", "L2", done["undo"]["target"]["created_id"]), self.fake.writes)
+        self.assertEqual([w for w in self.fake.writes if w[0] == "remove"], [("remove", "L2", created)])
 
-    def test_undo_never_deletes_a_target_entry_that_was_already_there(self):
+    def test_undo_never_takes_a_same_text_sibling_on_the_source_for_the_moved_row(self):
         self._two()
-        self.fake.lists["L2"]["items"].append(raw("h9", "apples", "c1"))
-        done = service.move("i1", "L1", "L2")
-        self.fake.writes.clear()
+        done = service.move("x2", "L1", "L2")  # crossed-off bananas in Produce
+        self.fake.lists["L1"]["items"].append(raw("s1", "bananas", "c4"))  # someone adds an active one
         self.assertEqual(service.unmove(done["undo"])["result"], "undone")
-        self.assertEqual(self.fake.values("L2").count("apples"), 1)
-        self.assertNotIn("remove", [w[0] for w in self.fake.writes])
-        self.assertIn("apples", self.fake.values("L1"))
+        rows = self.fake.find("L1", "bananas")
+        self.assertEqual(len(rows), 2)
+        mine = [r for r in rows if r["id"] != "s1"][0]
+        self.assertIn("crossedOffAt", mine)
+        self.assertEqual(mine["categoryId"], "c1")
+        sib = [r for r in rows if r["id"] == "s1"][0]
+        self.assertNotIn("crossedOffAt", sib)  # the sibling is untouched
+        self.assertEqual(sib["categoryId"], "c4")
 
-    def test_undo_crosses_off_a_target_entry_it_put_back(self):
-        self._two()
-        self.fake.lists["L2"]["items"].append(raw("h9", "apples", "c1", 500))
-        done = service.move("i1", "L1", "L2")
-        service.unmove(done["undo"])
-        self.assertIn("apples", self.fake.values("L2", crossed=True))
-        self.assertIn("apples", self.fake.values("L1"))
-
-    def test_undo_leaves_a_target_entry_someone_replaced(self):
+    def test_undo_never_deletes_an_independent_same_text_row_on_the_target(self):
         self._two()
         done = service.move("i1", "L1", "L2")
-        created = done["undo"]["target"]["created_id"]
+        created = done["undo"]["target"]["id"]
         self.fake.lists["L2"]["items"] = [i for i in self.fake._list("L2") if i["id"] != created]
-        self.fake.lists["L2"]["items"].append(raw("h77", "apples"))  # re-added elsewhere: not ours
-        service.unmove(done["undo"])
+        self.fake.lists["L2"]["items"].append(raw("h77", "apples"))  # re-added by someone: not ours
+        self.assertEqual(service.unmove(done["undo"])["result"], "undone")
         self.assertEqual(self.fake.find("L2", "apples")[0]["id"], "h77")
+        self.assertNotIn(("remove", "L2", "h77"), self.fake.writes)
 
-    def test_no_undo_when_the_created_entry_cant_be_identified(self):
+    def test_undo_whose_source_row_cant_be_identified_leaves_the_target(self):
         self._two()
-        self.fake.id_in_answer = False
-        # Absent target; two new "apples" appear (someone else added one too) and the answer names neither.
-        real_add = self.fake.add_item_to_list
-
-        async def racing_add(list_id, value, **kw):
-            self.fake._list(list_id).append(raw("other", value))
-            return await real_add(list_id, value, **kw)
-
-        self.fake.add_item_to_list = racing_add
         done = service.move("i1", "L1", "L2")
-        self.assertIsNone(done["undo"])
-
-    def test_undo_with_a_refused_or_lost_target_step(self):
-        self._two()
-        for mode, result in (("reject", "partial"), ("timeout", "partial"), ("lost", "undone")):
-            self.fake.lists["L2"]["items"] = []
-            if "apples" not in self.fake.values("L1"):
-                self.fake.lists["L1"]["items"].append(raw("i1", "apples", "c1"))
-            done = service.move("i1", "L1", "L2")
-            self.fake.fail["remove"] = mode
-            back = service.unmove(done["undo"])
-            self.assertEqual(back["result"], result, mode)
-            self.assertIn("apples", self.fake.values("L1"))
+        for setup in ("no-id", "negative", "timeout"):
             self.fake.lists["L1"]["items"] = [i for i in self.fake._list("L1") if i["value"] != "apples"]
-            self.fake.lists["L1"]["items"].append(raw("i1", "apples", "c1"))
+            self.fake.writes.clear()
+            self.fake.id_in_answer = setup != "no-id"
+            if setup != "no-id":
+                self.fake.fail["add"] = setup
+            with self.assertRaises(cloud.Unknown, msg=setup):
+                service.unmove(done["undo"])
+            self.assertIn("apples", self.fake.values("L2"), setup)  # the target is left alone
+            self.assertNotIn("remove", [w[0] for w in self.fake.writes], setup)
 
     def test_undo_whose_source_put_back_is_refused_says_so(self):
         self._two()
@@ -562,9 +591,33 @@ class ServiceTests(Fresh, TestCase):
             service.unmove(done["undo"])
         self.assertIn("apples", self.fake.values("L2"))  # the target is left alone too
 
+    def test_undo_with_a_refused_or_lost_target_delete(self):
+        self._two()
+        for mode, result in (("reject", "partial"), ("timeout", "partial"), ("negative", "partial"),
+                             ("lost", "undone")):
+            self.fake.lists["L2"]["items"] = []
+            self.fake.lists["L1"]["items"] = [i for i in self.fake._list("L1") if i["value"] != "apples"]
+            self.fake.lists["L1"]["items"].append(raw("i1", "apples", "c1"))
+            done = service.move("i1", "L1", "L2")
+            self.fake.fail["remove"] = mode
+            back = service.unmove(done["undo"])
+            self.assertEqual(back["result"], result, mode)
+            self.assertEqual(self.fake.values("L1").count("apples"), 1, mode)
+
+    def test_undo_after_a_source_delete_that_never_happened_adds_nothing(self):
+        self._two()
+        done = service.move("i1", "L1", "L2")
+        token = done["undo"]
+        self.fake.lists["L1"]["items"].append(raw("i1", "apples", "c1"))  # the original row is still there
+        self.fake.writes.clear()
+        self.assertEqual(service.unmove(token)["result"], "undone")
+        self.assertEqual(self.fake.values("L1").count("apples"), 1)
+        self.assertNotIn("add", [w[0] for w in self.fake.writes])
+
     def test_undo_rejects_a_bad_token(self):
-        for bad in (None, {}, {"source": {}, "target": {}}, {"source": {"list": "L1", "value": "x"},
-                                                             "target": {"list": "L2", "prior": "deleted"}}):
+        for bad in (None, {}, {"source": {}, "target": {}},
+                    {"source": {"list": "L1", "value": "x"}, "target": {"list": "L2", "id": "n1"}},
+                    {"source": {"list": "L1", "id": "i1", "value": "x"}, "target": {"list": "L2"}}):
             with self.assertRaises(service.Invalid):
                 service.unmove(bad)
 
@@ -888,6 +941,21 @@ class VoiceTests(Fresh, TestCase):
             said = str(exc)
         self.assertIn("can't tell", said)
         self.assertNotIn("Added kiwi", said)
+
+    def test_reserved_names_mean_the_primary_even_with_a_list_called_groceries(self):
+        # Primary is Hardware Store; a shown list is literally named "Groceries".
+        service.save_choice(["L1", "L2"], "L2", service.overview()[0])
+        for spoken in ("groceries", "Groceries", "the groceries list", "shopping list", "the list", "my list", None):
+            self.fake.writes.clear()
+            args = {"items": "kiwi"} if spoken is None else {"items": "kiwi", "list": spoken}
+            said = assistant.run_tool("add_items", args, mode=ADMIN)
+            self.assertIn("Hardware Store", said, spoken)
+            self.assertEqual([w[1] for w in self.fake.writes if w[0] == "add"], ["L2"], spoken)
+            self.fake.lists["L2"]["items"] = [i for i in self.fake._list("L2") if i["value"] != "kiwi"]
+        self.assertNotIn("kiwi", self.fake.values("L1"))
+        # Other names still match normally.
+        self.assertEqual(assistant.run_tool("add_items", {"items": "nails", "list": "hardware store"}, mode=ADMIN),
+                         "Added nails to Hardware Store.")
 
     def test_ambiguous_list_asks_and_changes_nothing(self):
         self.fake.lists["L4"] = {"name": "Hardware Extras", "items": []}

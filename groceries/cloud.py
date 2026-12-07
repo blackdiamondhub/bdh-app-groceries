@@ -194,15 +194,19 @@ def acked(answer) -> Any:
     """``answer`` if it reads as OurGroceries accepting a change, else raise.
 
     A change is answered with a JSON object. One that names an error is a
-    refusal; anything that isn't an object can't be trusted either way.
+    refusal. Anything else that doesn't read as a yes (not an object, an
+    empty one, ``success: false``) is :class:`Unknown`: callers then read the
+    list to see what happened instead of trusting it either way.
     """
-    if not isinstance(answer, dict):
+    if not isinstance(answer, dict) or not answer:
         raise Unknown("OurGroceries' answer wasn't readable")
     for k in ("error", "errors", "errorMessage", "errorCode"):
         if answer.get(k):
             raise Rejected("OurGroceries refused it")
     if str(answer.get("status") or "").lower() in ("error", "fail", "failed"):
         raise Rejected("OurGroceries refused it")
+    if answer.get("success") is False or str(answer.get("success")).lower() == "false":
+        raise Unknown("OurGroceries didn't say yes")
     return answer
 
 

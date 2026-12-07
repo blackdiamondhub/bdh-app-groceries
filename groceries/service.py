@@ -309,8 +309,8 @@ def _delete(list_id, item_id):
              lambda its: _by_id(its, item_id) is None)
 
 
-def _guess(value, item_id, category):
-    return {"id": item_id or "", "value": value, "text": model.clean(value),
+def _guess(value, category):
+    return {"id": "", "value": value, "text": model.clean(value),
             "cat": None if category in (None, NO_CATEGORY) else category, "crossed_at": None}
 
 
@@ -318,9 +318,12 @@ def _insert(list_id, value, category, before):
     """Add ``value`` as a new item: ``(item, created_id)``.
 
     ``category`` None lets OurGroceries pick one (typed adds); otherwise it's
-    kept as given (:data:`NO_CATEGORY` for none). ``created_id`` is set only
-    when the new entry is proven: the id OurGroceries answered with shows up
-    new, or exactly one new matching item appeared.
+    kept as given (:data:`NO_CATEGORY` for none).
+
+    ``item["id"]`` is set only when a fresh read shows the new row. ``created_id``
+    is set only when OurGroceries' answer named the id and the fresh read shows
+    that id as a new row: the only entry an Undo may ever delete or change.
+    A same-text row is never taken as proof of which entry is ours.
     """
     k = model.key(value)
     if category is None:
@@ -338,18 +341,17 @@ def _insert(list_id, value, category, before):
     except cloud.CloudError:
         if lost:
             raise cloud.Unknown("OurGroceries didn't answer, and the list can't be read to check") from None
-        return _guess(value, new_id, category), None
-    fresh = [i for i in model.active(its) if model.key(i["value"]) == k and i["id"] not in before_ids]
-    if lost and not fresh:
-        raise cloud.Unknown("OurGroceries didn't answer and the item isn't on the list")
-    hit = _by_id(fresh, new_id) if new_id else None
-    if hit is None and len(fresh) == 1:
-        hit = fresh[0]
+        return _guess(value, category), None
+    new_rows = [i for i in model.active(its) if i["id"] not in before_ids]
+    hit = _by_id(new_rows, new_id) if new_id else None
     if hit is not None:
         return hit, hit["id"]
+    fresh = [i for i in new_rows if model.key(i["value"]) == k]
     if fresh:
-        return fresh[0], None  # added, but which new entry is ours isn't certain
-    return _guess(value, new_id, category), None
+        return fresh[0], None  # it's on the list, but which entry is ours isn't certain
+    if lost:
+        raise cloud.Unknown("OurGroceries didn't answer and the item isn't on the list")
+    return _guess(value, category), None
 
 
 # ------------------------------------------------------------------ writes
@@ -405,11 +407,11 @@ def _put_back(list_id, value, category, crossed_off):
             _set_crossed(list_id, off["id"], False)
             return {**off, "crossed_at": None}
         return off
-    it, created = _insert(list_id, value, category or NO_CATEGORY, its)
+    it, _ = _insert(list_id, value, category or NO_CATEGORY, its)
     if crossed_off:
-        if not created:
+        if not it.get("id"):
             raise cloud.Unknown("Put back, but couldn't find it to cross it off")
-        _set_crossed(list_id, created, True)
+        _set_crossed(list_id, it["id"], True)
     return it
 
 
@@ -420,54 +422,66 @@ def restore(list_id, value, category=None, crossed_off=False):
     return {"result": "restored", "item": it}
 
 
+def _on_target(list_id, item_id):
+    """Positive evidence: a fresh read shows row ``item_id`` active on the list."""
+    if not item_id:
+        return False
+    try:
+        row = _by_id(_fresh_items(list_id), item_id)
+    except cloud.CloudError:
+        return False
+    return row is not None and not model.crossed_off(row)
+
+
 def move(item_id, source_id, target_id):
     """Move = make it active on the target, then delete it from the source;
     OurGroceries has no move.
 
     On the target: already active -> left as it is (it keeps its own
     category); crossed off -> put back; absent -> added in the source item's
-    category. If that's refused nothing changed (:class:`MoveFailed`); if
-    its answer is lost and the target doesn't show it, :class:`cloud.Unknown`
-    and the source is left alone.
+    category. If that's refused nothing changed (:class:`MoveFailed`).
+
+    The source is deleted only after a fresh read of the target shows that
+    row, by id, active. Anything less (an unclear answer, a "yes" with nothing
+    on the target, a read that fails) is :class:`cloud.Unknown` and the source
+    is left alone.
 
     The delete from the source is checked the same way: result ``"moved"``,
     ``"partial"`` (refused, or not done: the item is on both lists) or
     ``"unsure"`` (the source can't be checked).
 
-    ``undo`` is what :func:`unmove` needs, or None when the target entry this
-    move created can't be identified (so Undo could delete the wrong one).
+    ``undo`` is offered only when this move created the target row and
+    OurGroceries named its id; otherwise None (no Undo).
     """
     view = lists()
     src, dst = shown_list(source_id, view), shown_list(target_id, view)
     if src["id"] == dst["id"]:
         raise Invalid("Pick another list.")
     it = _item(src["id"], item_id)
+    created = None
     try:
         dst_items = _fresh_items(dst["id"])
         on, off = model.find(dst_items, it["value"])
-        created = None
         if on:
-            prior, new = "active", on
+            new = on
         elif off:
-            prior = "crossed"
             _set_crossed(dst["id"], off["id"], False)
             new = {**off, "crossed_at": None}
         else:
-            prior = "absent"
             new, created = _insert(dst["id"], it["value"], it["cat"] or NO_CATEGORY, dst_items)
-    except cloud.Unknown:
-        raise
-    except (cloud.NotConfigured, cloud.LoginRefused):
+    except (cloud.Unknown, cloud.NotConfigured, cloud.LoginRefused):
         raise
     except cloud.CloudError as exc:
         # Refused, or reading the target failed before anything was sent.
         raise MoveFailed(str(exc)) from exc
+    if not _on_target(dst["id"], new.get("id")):
+        log.warning("move: the target doesn't show the item; the source is left alone")
+        raise cloud.Unknown("OurGroceries didn't confirm it's on the other list")
     undo = None
-    if prior != "absent" or created:
-        undo = {"source": {"list": src["id"], "value": it["value"], "cat": it["cat"],
+    if created:
+        undo = {"source": {"list": src["id"], "id": it["id"], "value": it["value"], "cat": it["cat"],
                            "crossed": model.crossed_off(it)},
-                "target": {"list": dst["id"], "prior": prior, "id": new.get("id") or "",
-                           "created_id": created}}
+                "target": {"list": dst["id"], "id": created}}
     out = {"item": it, "new": new, "from": {"id": src["id"], "name": src["name"]},
            "to": {"id": dst["id"], "name": dst["name"]}, "undo": undo}
     try:
@@ -477,47 +491,65 @@ def move(item_id, source_id, target_id):
             still = _by_id(_fresh_items(src["id"]), it["id"]) is not None
         except cloud.CloudError:
             log.warning("move: added to the target; whether the source delete took is unknown")
-            return {**out, "result": "unsure"}
+            return {**out, "result": "unsure", "undo": None}
         if still:
             log.warning("move: added to the target but the delete from the source didn't take")
-            return {**out, "result": "partial"}
+            return {**out, "result": "partial", "undo": None}
     except cloud.CloudError:
         log.warning("move: added to the target but the delete from the source failed")
-        return {**out, "result": "partial"}
+        return {**out, "result": "partial", "undo": None}
     return {**out, "result": "moved"}
 
 
 def unmove(token):
-    """Undo a move from its ``undo`` token.
+    """Undo a move from its ``undo`` token. Everything is by id, never by text.
 
-    The source item comes back first, as it was (category, crossed off or
-    not). Then the target is put back: an entry this move created is deleted
-    (only that id, and only if it's still the same text), one it uncrossed is
-    crossed off again, one that was already there is left alone. Result
-    ``"undone"``, or ``"partial"`` when the source is back but the target
-    couldn't be put back.
+    1. The source item comes back as a new row with its original value,
+       category and crossed-off state (unless the original row, by id, is still
+       there). OurGroceries must name the new row's id and a read-back must
+       show it as it was; otherwise :class:`cloud.Unknown` and the target is
+       left alone, so the item is never on neither list.
+    2. Then the exact target row the move created is deleted, if it's still
+       there with the same text, and a read-back checks it's gone.
+
+    Result ``"undone"``, or ``"partial"`` when the source is back but the
+    target row couldn't be deleted.
     """
     try:
         s, t = token["source"], token["target"]
         src_id, dst_id = str(s["list"]), str(t["list"])
-        value, prior = _clean_value(s["value"]), str(t["prior"])
-    except (KeyError, TypeError):
+        orig_id, made_id = str(s.get("id") or ""), str(t.get("id") or "")
+        value = _clean_value(s["value"])
+    except (KeyError, TypeError, AttributeError):
         raise Invalid("Nothing to undo.") from None
-    if prior not in ("absent", "active", "crossed"):
+    if not orig_id or not made_id:
         raise Invalid("Nothing to undo.")
+    cat, crossed = s.get("cat") or None, bool(s.get("crossed"))
     view = lists()
     src, dst = shown_list(src_id, view), shown_list(dst_id, view)
-    _put_back(src["id"], value, s.get("cat") or None, bool(s.get("crossed")))
     out = {"from": {"id": src["id"], "name": src["name"]}, "to": {"id": dst["id"], "name": dst["name"]}}
+
+    src_items = _fresh_items(src["id"])
+    if _by_id(src_items, orig_id) is None:
+        _, back_id = _insert(src["id"], value, cat or NO_CATEGORY, src_items)
+        if not back_id:
+            raise cloud.Unknown("Put back on the list, but OurGroceries didn't say which entry it is")
+        if crossed:
+            _set_crossed(src["id"], back_id, True)
+        try:
+            back = _by_id(_fresh_items(src["id"]), back_id)
+        except cloud.CloudError:
+            back = None
+        if (back is None or model.crossed_off(back) != crossed or (back.get("cat") or None) != cat
+                or model.key(back["value"]) != model.key(value)):
+            raise cloud.Unknown("The list doesn't show it back as it was")
+
     try:
-        if prior == "absent" and t.get("created_id"):
-            mine = _by_id(_fresh_items(dst["id"]), t["created_id"])
-            if mine is not None and model.key(mine["value"]) == model.key(value):
-                _delete(dst["id"], mine["id"])
-        elif prior == "crossed" and t.get("id"):
-            mine = _by_id(_fresh_items(dst["id"]), t["id"])
-            if mine is not None and not model.crossed_off(mine):
-                _set_crossed(dst["id"], mine["id"], True)
+        mine = _by_id(_fresh_items(dst["id"]), made_id)
+        if mine is not None and model.key(mine["value"]) == model.key(value):
+            _delete(dst["id"], made_id)
+            if _by_id(_fresh_items(dst["id"]), made_id) is not None:
+                raise cloud.Rejected("still there")
     except (cloud.NotConfigured, cloud.LoginRefused):
         raise
     except cloud.CloudError:

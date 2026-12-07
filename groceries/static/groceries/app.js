@@ -607,8 +607,8 @@
     }).catch(function (e) {
       failed(e, {fail: 'Not moved: can\'t reach OurGroceries. ' + it.text + ' is still on ' + listName(from) + '.',
         rejected: 'Not moved: OurGroceries didn\'t take it. ' + it.text + ' is still on ' + listName(from) + '.',
-        unknown: 'OurGroceries didn\'t answer, so it isn\'t clear whether ' + it.text + ' was added to ' + listName(to) +
-          '. It\'s still on ' + listName(from) + '; check ' + listName(to) + ' in a minute.'});
+        unknown: '“' + it.text + '” may not have moved: OurGroceries didn\'t confirm it\'s on ' + listName(to) +
+          '. It\'s still on ' + listName(from) + '; check ' + listName(to) + '.'});
     });
   }
 
