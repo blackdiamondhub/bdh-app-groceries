@@ -241,9 +241,13 @@ class ProxyTests(SimpleTestCase):
         self.assertIs(module.aiohttp.ClientTimeout, object)
 
     def test_the_real_library_uses_aiohttp_from_its_module(self):
-        import ourgroceries.ourgroceries as og
+        import ourgroceries as og
 
-        self.assertTrue(hasattr(og, "aiohttp"))
+        real = og.aiohttp
+        self.addCleanup(setattr, og, "aiohttp", real)
+        cloud.use_proxy_env(og)
+        self.assertIsInstance(og.aiohttp, cloud._ProxyAiohttp)
+        self.assertIs(og.aiohttp.ClientTimeout, real.ClientTimeout)
 
 
 # ------------------------------------------------------------------ service
@@ -373,7 +377,8 @@ class ServiceTests(Fresh, TestCase):
         service.lists()
         reads = self.fake.reads
         self.broker.settings[("groceries", "email")] = "other@example.com"
-        service.lists()
+        with patch.object(cloud, "credentials", return_value=("other@example.com", "pw")):
+            service.lists()
         self.assertGreater(self.fake.reads, reads)
 
 
@@ -469,8 +474,8 @@ class TileTests(Fresh, TestCase):
         self.refuse = True
         cloud.reset()
         self.assertEqual(homepage.status().level, WARN)
-        self.broker.secrets.pop(("groceries", "password"))
-        self.assertTrue(homepage.status().text.startswith("Not set up"))
+        with patch.object(cloud, "credentials", return_value=("", "")):
+            self.assertTrue(homepage.status().text.startswith("Not set up"))
 
     def test_tile_is_admin_only(self):
         self.assertEqual(spec.tiles[0].modes, ADMIN_ONLY)
