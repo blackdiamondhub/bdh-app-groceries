@@ -4,6 +4,7 @@ import logging
 from bdh_sdk import is_admin
 from django.http import Http404, JsonResponse
 from django.shortcuts import render
+from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_GET, require_POST
 
 from . import cloud, service
@@ -14,6 +15,8 @@ SIGNED_OUT = "Sign in to see the shopping list."
 NOT_SET_UP = "The shopping list isn't set up yet. An admin can add the OurGroceries account in Settings."
 LOGIN_REFUSED = "OurGroceries didn't accept the saved email or password. Check them in Settings."
 CANT_REACH = "Can't reach OurGroceries right now."
+REJECTED = "OurGroceries didn't take that change. Nothing was changed."
+UNKNOWN = "OurGroceries didn't answer, so it isn't clear whether that happened. Check the list before trying again."
 
 
 def _error(code, msg, status):
@@ -38,7 +41,12 @@ def _api(fn):
         except service.MoveFailed:
             return _error("move_failed", CANT_REACH, 502)
         except cloud.Unknown:
-            return _error("unknown", "OurGroceries didn't answer in time.", 504)
+            return _error("unknown", UNKNOWN, 504)
+        except cloud.Throttled:
+            return _error("cant_reach", "OurGroceries is busy. Try again in a minute.", 503)
+        except cloud.Rejected as exc:
+            log.warning("OurGroceries refused a change: %s", exc)
+            return _error("rejected", REJECTED, 502)
         except cloud.CloudError as exc:
             log.warning("OurGroceries error: %s", exc)
             return _error("cant_reach", CANT_REACH, 502)
@@ -57,6 +65,7 @@ def _body(request):
     return data
 
 
+@never_cache
 @require_GET
 def index(request):
     # Admin only. Anyone else gets the sign-in panel (200, no names or counts).
@@ -64,12 +73,14 @@ def index(request):
     return render(request, "groceries/index.html", {"admin": admin, "configured": admin and cloud.configured()})
 
 
+@never_cache
 @require_GET
 @_api
 def state(request):
     return JsonResponse(service.page(request.GET.get("list") or None, request.GET.get("limit") or 12))
 
 
+@never_cache
 @require_GET
 @_api
 def suggest(request):
@@ -77,6 +88,7 @@ def suggest(request):
     return JsonResponse({"rows": service.suggestions(request.GET.get("list") or "", q)})
 
 
+@never_cache
 @require_POST
 @_api
 def act(request):
@@ -94,6 +106,11 @@ def act(request):
                                             bool(data.get("crossed"))))
     if op == "move":
         return JsonResponse(service.move(str(data.get("item") or ""), list_id, str(data.get("to") or "")))
+    if op == "unmove":
+        undo = data.get("undo")
+        if not isinstance(undo, dict):
+            raise service.Invalid("Nothing to undo.")
+        return JsonResponse(service.unmove(undo))
     raise service.Invalid("Unknown change.")
 
 
@@ -102,7 +119,8 @@ def act(request):
 def _settings_state():
     out = {"configured": cloud.configured(), "lists": [], "shown": [], "primary": None, "primary_missing": ""}
     level, note = service.check_account()
-    out["note"] = {"level": level, "text": note}
+    out["note"] = {"level": level, "text": note,
+                   "code": "login_refused" if note == service.LOGIN_REFUSED_NOTE else ""}
     if level != "ok":
         return out
     try:
@@ -111,7 +129,7 @@ def _settings_state():
         return out
     choice = view["choice"]
     known = {l["id"] for l in view["all"]}
-    out["lists"] = [{"id": l["id"], "name": l["name"], "count": l["count"]} for l in view["all"]]
+    out["lists"] = [{"id": l["id"], "name": l["name"], "count": l["count"]} for l in service.counted(view["all"])]
     out["shown"] = [i for i in choice["shown"] if i in known]
     out["primary"] = choice["primary"] if choice["primary"] in known else None
     out["primary_missing"] = view["primary_missing"]
@@ -119,6 +137,7 @@ def _settings_state():
     return out
 
 
+@never_cache
 @require_GET
 def settings_page(request):
     if not is_admin(request):
@@ -126,6 +145,7 @@ def settings_page(request):
     return render(request, "groceries/settings.html", {"active": "groceries", "state": _settings_state()})
 
 
+@never_cache
 @require_POST
 @_api
 def settings_save(request):

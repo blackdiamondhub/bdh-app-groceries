@@ -62,20 +62,37 @@ def _norm(name):
     return re.sub(r"[^\w]", "", t)
 
 
+def _or(names):
+    names = [model.clean(n) for n in names][:4]
+    return ", ".join(names[:-1]) + " or " + names[-1] if len(names) > 1 else "".join(names)
+
+
 def _which(view, spoken):
-    """The shown list ``spoken`` names (the primary for "the list", "groceries", ...)."""
+    """The shown list ``spoken`` names.
+
+    A list's own name wins (a list called "Groceries" that isn't the primary
+    is still "groceries"); then the primary's aliases ("the list",
+    "groceries", ...); then a partial name, which must fit one list only.
+    """
     if not view["shown"]:
         raise ToolError(NO_LISTS)
     said = model.key(spoken or "")
-    if said in PRIMARY_WORDS:
-        return view["primary"]
     want = _norm(said)
-    for test in (lambda n: n == want, lambda n: want and (want in n or n in want)):
-        hits = [l for l in view["shown"] if test(_norm(l["name"]))]
-        if hits:
-            return hits[0]
-    names = model.join_words([l["name"] for l in view["shown"][:3]]).replace(" and ", " or ")
-    raise ToolError(f"I can't find a list called {model.clean(spoken)} on this hub. You can add to {names}.")
+    try:
+        hit = model.unique(view["shown"], (lambda n: model.key(n) == said or (want and _norm(n) == want),),
+                           lambda l: l["name"])
+        if hit is not None:
+            return hit
+        if said in PRIMARY_WORDS or not want:
+            return view["primary"]
+        hit = model.unique(view["shown"], (lambda n: bool(_norm(n)) and (want in _norm(n) or _norm(n) in want),),
+                           lambda l: l["name"])
+    except model.Ambiguous as many:
+        raise ToolError(f"Which list: {_or(many.names)}?") from None
+    if hit is not None:
+        return hit
+    names = _or([l["name"] for l in view["shown"][:3]])
+    raise ToolError(f"I can't find a list called {model.clean(spoken)} on this hub. You can use {names}.")
 
 
 def _add(view, args):
@@ -89,6 +106,12 @@ def _add(view, args):
             done = service.add(target["id"], text)
         except service.Invalid as exc:
             raise ToolError(str(exc)) from None
+        except cloud.Unknown:
+            lead = f"Added {model.join_words(added)} to {target['name']}. " if added else ""
+            raise ToolError(f"{lead}OurGroceries didn't answer, so I can't tell whether {text} was added. "
+                            f"Check {target['name']} before adding it again.") from None
+        except (cloud.NotConfigured, cloud.LoginRefused):
+            raise
         except cloud.CloudError:
             rest = model.join_words(wanted[i:])
             lead = f"Added {model.join_words(added)} to {target['name']}, but " if added else ""
@@ -111,10 +134,16 @@ def _add(view, args):
 def _cross(view, args):
     target = _which(view, args.get("list"))
     its, _ = service.items(target["id"], target["version"])
-    hit = model.fuzzy(its, args.get("item"))
+    try:
+        hit = model.fuzzy(its, args.get("item"))
+    except model.Ambiguous as many:
+        raise ToolError(f"Which one: {_or(many.names)}?") from None
     if hit is None:
         raise ToolError(f"I don't see {model.clean(args.get('item'))} on {target['name']}.")
-    service.cross(target["id"], hit["id"], True)
+    try:
+        service.cross(target["id"], hit["id"], True)
+    except cloud.Unknown:
+        raise ToolError(f"OurGroceries didn't answer, so I can't tell whether {hit['text']} was crossed off.") from None
     return f"Crossed off {hit['text']}."
 
 

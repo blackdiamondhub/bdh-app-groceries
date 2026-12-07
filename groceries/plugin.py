@@ -17,7 +17,9 @@ spec = PluginSpec(
     settings=(
         Setting("email", "OurGroceries email", type=STR, default="",
                 help="The email you sign in to OurGroceries with."),
-        Setting("password", "OurGroceries password", type=SECRET),
+        Setting("password", "OurGroceries password", type=SECRET,
+                help="After saving, open Lists on this hub (below) to check that OurGroceries "
+                     "accepted the sign-in and to choose the lists."),
     ),
     settings_pages=(
         SettingsPage("Lists on this hub", "groceries_settings", icon="fas fa-list-check",

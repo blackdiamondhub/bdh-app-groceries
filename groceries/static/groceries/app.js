@@ -14,8 +14,10 @@
     info: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" stroke="currentColor" stroke-width="2" fill="none"/><path d="M12 11v6M12 7.5v.5" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/></svg>',
     cloud: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 18h10a4 4 0 0 0 .6-7.95A6 6 0 0 0 6.2 10.3 3.9 3.9 0 0 0 7 18z" stroke="currentColor" stroke-width="2" fill="none" stroke-linejoin="round"/><path d="M4 4l16 16" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>'
   };
-  var SETTINGS = '<a data-bdh-nav="hub_settings_app" data-bdh-args=\'["groceries"]\'>Settings → Shopping List ›</a>';
-  var REFRESH_MS = 30000, SNACK_MS = 6000, FRESH_MS = 4000, MORE = 24, MAX_CROSSED = 100, HOLD_MS = 500;
+  var SETTINGS = '<a data-bdh-nav="hub_settings_app" data-bdh-args=\'["groceries"]\'>Shopping List settings ›</a>';
+  var T = window.GL_TIMING || {};  // tests shorten the timers
+  var AUTH_MS = T.auth || 120000;  // a screen left with a menu or the keyboard open still re-checks who's signed in
+  var REFRESH_MS = T.refresh || 30000, SNACK_MS = 6000, FRESH_MS = 4000, MORE = 24, MAX_CROSSED = 100, HOLD_MS = 500;
 
   var $ = function (id) { return document.getElementById(id); };
   var tabsEl = $('gl-tabs'), input = $('gl-input'), addBtn = $('gl-addbtn'), sugEl = $('gl-sug'), addBar = $('gl-addbar');
@@ -23,7 +25,14 @@
   var dimEl = $('gl-dim'), popEl = $('gl-pop'), snackEl = $('gl-snack');
   var csrf = (root.querySelector('input[name=csrfmiddlewaretoken]') || {}).value || '';
 
-  var S = {data: null, list: null, extra: 0, stale: false, fresh: {}, newIds: {}, sug: [], hl: 0, seq: 0, timer: null};
+  // S.list is the list asked for; S.data.list is the one on screen. Every change
+  // goes to the list on screen (cur()), and nothing can be changed while a
+  // switch is loading.
+  var S = {data: null, list: null, extra: 0, stale: false, fresh: {}, newIds: {}, sug: [], hl: 0, seq: 0, timer: null,
+    lastFresh: Date.now(), dataAt: Date.now(), lastType: 0};
+  function cur() { return S.data && S.data.list ? S.data.list.id : null; }
+  function switching() { return root.classList.contains('switching'); }
+  function locked() { return !!S.stale || switching() || !cur(); }
 
   function esc(t) {
     return String(t == null ? '' : t).replace(/[&<>"']/g, function (c) {
@@ -64,19 +73,44 @@
       if (seq !== S.seq) return;
       S.data = d;
       S.list = d.list ? d.list.id : null;
-      S.stale = !!d.stale;
+      // The server's stale_since is epoch seconds: keep it, it's shown as "the list as of <time>".
+      S.stale = typeof d.stale === 'number' && d.stale > 0 ? d.stale : (d.stale ? S.dataAt / 1000 : false);
+      S.lastFresh = Date.now();  // the hub answered (sign-in checked)
+      if (!S.stale) S.dataAt = Date.now();  // and OurGroceries did too
+      setSwitching(false);
       clearNote('state');
       render();
     }).catch(function (e) {
       if (seq !== S.seq) return;
       if (e.code === 'signed_out') { location.reload(); return; }
+      setSwitching(false);
+      S.list = cur() || S.list;
       if (S.data && S.data.list && e.code === 'cant_reach') {
-        S.stale = S.stale || Date.now() / 1000;
+        // Couldn't reach the hub app either: the list is as of the last fresh answer.
+        S.stale = S.stale || S.dataAt / 1000;
         render();
         return;
       }
       showState(e.code);
     }).then(function () { if (skel) clearTimeout(skel); });
+  }
+
+  function setSwitching(on) {
+    root.classList.toggle('switching', on);
+    root.setAttribute('aria-busy', on ? 'true' : 'false');
+    if (on) {
+      // Anything opened for the old list is now about the wrong one.
+      clearTimeout(sugTimer);
+      sugSeq++;
+      closeSug();
+      closePop();
+      hideSnack();
+      input.disabled = true;
+      addBtn.disabled = true;
+    } else if (!S.stale && S.data && S.data.lists && S.data.lists.length) {
+      input.disabled = false;
+      addBtn.disabled = false;
+    }
   }
 
   function showState(code) {
@@ -86,9 +120,11 @@
     xEl.hidden = true;
     staleEl.hidden = true;
     paused(true);
+    // Not set up or signed out of OurGroceries isn't an outage: no add bar at all, just the note.
+    addBar.hidden = code === 'not_set_up' || code === 'login_refused';
     var html = {
-      not_set_up: 'Shopping List isn\'t connected to OurGroceries yet. Sign in to it in ' + SETTINGS,
-      login_refused: 'OurGroceries didn\'t accept the saved email or password. Check them in ' + SETTINGS,
+      not_set_up: 'Shopping List isn\'t connected to OurGroceries yet. Enter your OurGroceries email and password on the ' + SETTINGS,
+      login_refused: 'OurGroceries didn\'t accept the saved email or password. Check them on the ' + SETTINGS,
       cant_reach: 'Can\'t reach OurGroceries right now. The list will show when it\'s back.'
     }[code] || 'Can\'t reach OurGroceries right now. The list will show when it\'s back.';
     note('state', code === 'login_refused' ? 'red' : '', code === 'cant_reach' ? ICON.cloud : ICON.info, html, true);
@@ -108,9 +144,11 @@
       catsEl.innerHTML = '';
       xEl.hidden = true;
       paused(true);
-      note('state', '', ICON.info, 'No lists are shown on this hub. Choose some in ' + SETTINGS, true);
+      addBar.hidden = true;
+      note('state', '', ICON.info, 'No lists are shown on this hub. Choose them on the ' + SETTINGS, true);
       return;
     }
+    addBar.hidden = false;
     var stale = S.stale;
     staleEl.hidden = !stale;
     paused(!!stale);
@@ -127,7 +165,7 @@
   function renderTabs(d) {
     tabsEl.innerHTML = d.lists.map(function (l) {
       return '<button type="button" class="gl-tab' + (l.id === S.list ? ' on' : '') + '" data-list="' + esc(l.id) + '"' +
-        (l.id === S.list ? ' aria-current="true"' : '') + '>' + esc(l.name) + '<span class="n">' + fmtN(l.count) + '</span></button>';
+        (l.id === S.list ? ' aria-current="true"' : '') + '>' + esc(l.name) + (l.count == null ? '' : '<span class="n">' + fmtN(l.count) + '</span>') + '</button>';
     }).join('');
     fadeTabs();
   }
@@ -190,8 +228,8 @@
 
   function paused(on) {
     root.classList.toggle('paused', on);
-    input.disabled = on;
-    addBtn.disabled = on;
+    input.disabled = on || switching();
+    addBtn.disabled = on || switching();
     addBar.classList.toggle('off', on);
     input.placeholder = on ? 'Adding is paused' : 'Add an item…';
     if (on) closeSug();
@@ -205,6 +243,10 @@
     el.dataset.key = key;
     el.innerHTML = icon + '<div>' + (isHtml ? html : esc(html)) + (extra || '') + '</div>';
     notesEl.appendChild(el);
+    // An action's result must be seen: on a phone the row tapped can be far below the notes.
+    if ((key === 'act' || key === 'move') && el.getBoundingClientRect().top < 0) {
+      el.scrollIntoView({block: 'start', behavior: 'smooth'});
+    }
     return el;
   }
   function clearNote(key) {
@@ -218,17 +260,20 @@
     snackEl.innerHTML = '<span class="ok">' + ICON.check + '</span><span class="msg">' + esc(text) + '</span>' +
       (undo ? '<button type="button">Undo</button>' : '');
     snackEl.hidden = false;
+    root.classList.add('snacking');
     var btn = snackEl.querySelector('button');
     if (btn) btn.onclick = function () { hideSnack(); undo(); };
     snackTimer = setTimeout(hideSnack, SNACK_MS);
   }
-  function hideSnack() { clearTimeout(snackTimer); snackEl.hidden = true; snackEl.innerHTML = ''; }
+  function hideSnack() { clearTimeout(snackTimer); snackEl.hidden = true; snackEl.innerHTML = ''; root.classList.remove('snacking'); }
 
   function failed(e, what) {
     // what: the sentence start for a failed change, e.g. 'Not added'
     if (e.code === 'signed_out') { location.reload(); return; }
     if (e.code === 'unknown') {
       note('act', 'amber', ICON.info, what.unknown);
+    } else if (e.code === 'rejected') {
+      note('act', 'red', ICON.info, what.rejected || what.fail);
     } else if (e.code === 'not_found') {
       note('act', '', ICON.info, 'That item changed in OurGroceries meanwhile. The list is up to date now.');
     } else {
@@ -265,7 +310,9 @@
     return null;
   }
   function tabCount(delta, listId) {
-    (S.data.lists || []).forEach(function (t) { if (t.id === (listId || S.list)) t.count = Math.max(0, t.count + delta); });
+    (S.data.lists || []).forEach(function (t) {
+      if (t.id === (listId || cur()) && t.count != null) t.count = Math.max(0, t.count + delta);
+    });
   }
   function localCross(id) {
     var l = S.data.list, f = findItem(id);
@@ -289,12 +336,12 @@
   }
 
   function cross(id) {
-    if (S.stale) return;
+    if (locked()) return;
+    var list = cur();
     var it = localCross(id);
     if (!it) return;
     mark(S.fresh, id);
     render();
-    var list = S.list;
     act({op: 'cross', list: list, item: id}).then(function () {
       snack('Crossed off ' + it.text, function () { putBack(id, list, true); });
       load();
@@ -303,8 +350,8 @@
   }
 
   function putBack(id, list, quiet) {
-    if (S.stale) return;
-    var it = list === S.list ? localUncross(id) : null;
+    if (S.stale || switching()) return;
+    var it = list === cur() ? localUncross(id) : null;
     if (it) render();
     act({op: 'uncross', list: list, item: id}).then(function () {
       if (!quiet) snack('Put back ' + (it ? it.text : ''), function () { crossAgain(id, list); });
@@ -328,10 +375,13 @@
 
   function add(value, cat) {
     value = (value || '').trim();
-    if (!value || S.stale) return;
+    if (!value || locked()) return;
+    // A suggestion lookup still pending from the typing must not reopen over the result.
+    clearTimeout(sugTimer);
+    sugSeq++;
     closeSug();
     clearActionNotes();
-    var list = S.list;
+    var list = cur();
     addBtn.disabled = true;
     act({op: 'add', list: list, value: value, cat: cat || null}).then(function (r) {
       input.value = '';
@@ -361,7 +411,7 @@
       if (e.code === 'invalid') { note('act', '', ICON.info, e.message); return; }
       failed(e, {fail: 'Not added: can\'t reach OurGroceries. “' + value + '” is still in the box; try again in a minute.',
         unknown: value + ' may not have saved. Check the list in a minute before adding it again.'});
-    }).then(function () { addBtn.disabled = !!S.stale; });
+    }).then(function () { addBtn.disabled = locked(); });
   }
 
   function removeQuiet(id, list) {
@@ -372,14 +422,17 @@
   var sugTimer = null, sugSeq = 0;
   function onType() {
     clearTimeout(sugTimer);
+    S.lastType = Date.now();
     var q = input.value.trim();
-    if (!q) { closeSug(); return; }
+    if (!q || locked()) { closeSug(); return; }
+    var list = cur();
     sugTimer = setTimeout(function () {
       var seq = ++sugSeq;
-      getJSON(root.dataset.suggestUrl + '?list=' + encodeURIComponent(S.list) + '&q=' + encodeURIComponent(q)).then(function (d) {
-        if (seq !== sugSeq || input.value.trim() !== q) return;
-        showSug(q, d.rows || []);
-      }).catch(function () { if (seq === sugSeq) showSug(q, []); });
+      getJSON(root.dataset.suggestUrl + '?list=' + encodeURIComponent(list) + '&q=' + encodeURIComponent(q)).then(function (d) {
+        // Answers for another list, or for text that's since changed, are dropped.
+        if (seq !== sugSeq || input.value.trim() !== q || list !== cur() || switching()) return;
+        showSug(q, d.rows || [], list);
+      }).catch(function () { if (seq === sugSeq && list === cur() && !switching()) showSug(q, [], list); });
     }, 90);
   }
 
@@ -392,7 +445,8 @@
     return esc(text.slice(0, i)) + '<b>' + esc(text.slice(i, i + q.length)) + '</b>' + esc(text.slice(i + q.length));
   }
 
-  function showSug(q, rows) {
+  function showSug(q, rows, list) {
+    S.sugList = list;
     S.sug = rows.concat([{kind: 'typed', text: q, value: q}]);
     S.hl = -1;
     sugEl.innerHTML = S.sug.map(function (r, i) {
@@ -419,10 +473,11 @@
 
   function pick(r) {
     if (!r) return;
+    if (S.sugList !== cur() || locked()) { closeSug(); return; }
     if (r.kind === 'crossed') {
       closeSug();
       input.value = '';
-      putBack(r.id, S.list);
+      putBack(r.id, cur());
     } else if (r.kind === 'on') {
       closeSug();
       input.value = '';
@@ -472,9 +527,10 @@
   document.addEventListener('keydown', function (e) { if (e.key === 'Escape' && !popEl.hidden) closePop(); });
 
   function menu(id) {
+    if (switching()) return;
     var f = findItem(id);
     if (!f) return;
-    var it = f.it;
+    var it = f.it, list = cur();
     var el = root.querySelector('.gl-item[data-id="' + cssId(id) + '"]');
     if (el) el.classList.add('pressed');
     var html = '<div class="hd">' + esc(it.url || it.text) + '</div>';
@@ -489,7 +545,8 @@
       var what = b.dataset.do;
       if (what === 'open') { closePop(); return; }
       closePop();
-      if (what === 'back') putBack(id, S.list);
+      if (list !== cur() || switching()) return;  // the list changed under the menu
+      if (what === 'back') putBack(id, list);
       else if (what === 'move') mover(id);
       else if (what === 'remove') remove(id);
     };
@@ -498,18 +555,20 @@
   function mover(id) {
     var f = findItem(id);
     if (!f) return;
-    var others = S.data.lists.filter(function (l) { return l.id !== S.list; });
+    var list = cur();
+    var others = S.data.lists.filter(function (l) { return l.id !== list; });
     var html = '<div class="hd"><span class="k">Move to another list</span>' + esc(f.it.text) + '</div>' +
       others.map(function (l) {
         return '<button type="button" class="mi" data-to="' + esc(l.id) + '">' + esc(l.name) +
-          '<span class="cnt">' + (l.count ? fmtN(l.count) : 'empty') + '</span></button>';
+          '<span class="cnt">' + (l.count == null ? '' : l.count ? fmtN(l.count) : 'empty') + '</span></button>';
       }).join('') + '<button type="button" class="mi cancel" data-cancel="1">Cancel</button>';
     openPop(html);
     popEl.onclick = function (e) {
       var b = e.target.closest('[data-to], [data-cancel]');
       if (!b) return;
       closePop();
-      if (b.dataset.to) move(id, S.list, b.dataset.to, f.it);
+      if (list !== cur() || switching()) return;
+      if (b.dataset.to) move(id, list, b.dataset.to, f.it);
     };
   }
 
@@ -518,36 +577,58 @@
     return l ? l.name : 'the other list';
   }
 
-  function move(id, from, to, it, isUndo) {
-    if (S.stale) return;
+  function removeFrom(r) {
+    // Retry only the delete from the source; the target already has the item.
+    act({op: 'remove', list: r.from.id, item: r.item.id}).then(function () { clearNote('move'); load(); })
+      .catch(function (e) {
+        if (e.code === 'not_found') { clearNote('move'); load(); return; }  // it's already gone
+        failed(e, {fail: 'Still on ' + r.from.name + ': can\'t reach OurGroceries. Try again in a minute.',
+          rejected: 'Still on ' + r.from.name + ': OurGroceries didn\'t take that. Try again in a minute.',
+          unknown: 'That may not have saved. Check ' + r.from.name + ' in a minute.'});
+      });
+  }
+
+  function move(id, from, to, it) {
+    if (S.stale || switching()) return;
     clearActionNotes();
     act({op: 'move', list: from, item: id, to: to}).then(function (r) {
-      if (r.result === 'partial') {
-        var n = note('move', 'amber', ICON.info, '“' + it.text + '” is now on ' + r.to.name + ', but OurGroceries didn\'t take it off ' +
-          r.from.name + ', so it\'s on both lists.', false,
+      if (r.result === 'partial' || r.result === 'unsure') {
+        var text = r.result === 'partial'
+          ? '“' + it.text + '” is now on ' + r.to.name + ', but OurGroceries didn\'t take it off ' + r.from.name + ', so it\'s on both lists.'
+          : '“' + it.text + '” is now on ' + r.to.name + '. OurGroceries didn\'t answer about taking it off ' + r.from.name + '; check ' + r.from.name + '.';
+        var n = note('move', 'amber', ICON.info, text, false,
           '<br><button type="button" class="act">Remove from ' + esc(r.from.name) + '</button>');
-        n.querySelector('.act').onclick = function () {
-          act({op: 'remove', list: r.from.id, item: r.item.id}).then(function () { clearNote('move'); load(); })
-            .catch(function (e) { failed(e, {fail: 'Still on ' + r.from.name + ': can\'t reach OurGroceries. Try again in a minute.',
-              unknown: 'That may not have saved. Check the list in a minute.'}); });
-        };
-      } else if (!isUndo) {
-        snack('Moved to ' + r.to.name, function () { move(r.new.id, to, from, r.new, true); });
+        n.querySelector('.act').onclick = function () { removeFrom(r); };
       } else {
-        snack('Moved back to ' + r.to.name);
+        // Undo only when the move says how to put things back exactly.
+        snack('Moved to ' + r.to.name, r.undo ? function () { unmove(r); } : null);
       }
       load();
     }).catch(function (e) {
       failed(e, {fail: 'Not moved: can\'t reach OurGroceries. ' + it.text + ' is still on ' + listName(from) + '.',
-        unknown: it.text + ' may not have moved. Check both lists in a minute.'});
+        rejected: 'Not moved: OurGroceries didn\'t take it. ' + it.text + ' is still on ' + listName(from) + '.',
+        unknown: 'OurGroceries didn\'t answer, so it isn\'t clear whether ' + it.text + ' was added to ' + listName(to) +
+          '. It\'s still on ' + listName(from) + '; check ' + listName(to) + ' in a minute.'});
     });
   }
 
+  function unmove(r) {
+    clearActionNotes();
+    act({op: 'unmove', list: r.from.id, undo: r.undo}).then(function (u) {
+      if (u.result === 'partial') {
+        note('move', 'amber', ICON.info, 'Back on ' + r.from.name + ', but OurGroceries didn\'t take it off ' + r.to.name + '. Check ' + r.to.name + '.');
+      } else {
+        snack('Moved back to ' + r.from.name);
+      }
+      load();
+    }).catch(function (e) { failed(e, {fail: 'Undo didn\'t work: can\'t reach OurGroceries.', unknown: 'Undo may not have saved. Check both lists in a minute.'}); });
+  }
+
   function remove(id) {
-    if (S.stale) return;
+    if (locked()) return;
     var f = findItem(id);
     if (!f) return;
-    var list = S.list;
+    var list = cur();
     clearActionNotes();
     act({op: 'remove', list: list, item: id}).then(function (r) {
       var it = r.item || f.it;
@@ -581,9 +662,17 @@
     if (popEl.contains(e.target) || snackEl.contains(e.target)) return;
     var tab = e.target.closest('.gl-tab');
     if (tab) {
-      if (tab.dataset.list !== S.list) { S.list = tab.dataset.list; S.extra = 0; closeSug(); clearActionNotes(); load({skeleton: true}); }
+      if (tab.dataset.list !== S.list) {
+        S.list = tab.dataset.list;
+        S.extra = 0;
+        Array.prototype.forEach.call(tabsEl.children, function (t) { t.classList.toggle('on', t === tab); });
+        setSwitching(true);
+        clearActionNotes();
+        load({skeleton: true});
+      }
       return;
     }
+    if (switching()) return;
     if (e.target.id === 'gl-more') { S.extra += MORE; load(); return; }
     var rowEl = e.target.closest('.gl-item');
     if (!rowEl) return;
@@ -591,8 +680,8 @@
     if (hold && hold.fired) { hold = null; return; }
     hold = null;
     if (e.target.closest('[data-check]')) {
-      if (S.stale) return;
-      if (rowEl.classList.contains('done')) putBack(id, S.list); else cross(id);
+      if (locked()) return;
+      if (rowEl.classList.contains('done')) putBack(id, cur()); else cross(id);
     } else if (e.target.closest('[data-menu]')) {
       menu(id);
     }
@@ -603,7 +692,17 @@
   function tick() {
     clearTimeout(S.timer);
     S.timer = setTimeout(function () {
-      if (!document.hidden && popEl.hidden && document.activeElement !== input) load().then(tick, tick); else tick();
+      if (document.hidden) { tick(); return; }
+      var busy = !popEl.hidden || document.activeElement === input;
+      // A menu or the keyboard left open on a shared screen mustn't keep showing the
+      // list after the admin signs out: after AUTH_MS without a refresh (and no typing), close them and check.
+      if (busy && Date.now() - S.lastFresh >= AUTH_MS && Date.now() - S.lastType >= AUTH_MS) {
+        closePop();
+        closeSug();
+        input.blur();
+        busy = false;
+      }
+      if (!busy) load().then(tick, tick); else tick();
     }, REFRESH_MS);
   }
   document.addEventListener('visibilitychange', function () { if (!document.hidden) load(); });

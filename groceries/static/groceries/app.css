@@ -24,7 +24,7 @@ body.gl-page .content-wrapper { padding: 0; }
 
 /* tabs */
 .gl-tabs { display: flex; flex-wrap: wrap; gap: 10px; }
-.gl-tab { display: inline-flex; align-items: center; gap: 12px; height: 60px; padding: 0 12px 0 26px; font-size: 23px;
+.gl-tab { display: inline-flex; align-items: center; gap: 12px; height: 64px; padding: 0 12px 0 26px; font-size: 23px;
   border-radius: 999px; border: 1px solid rgba(255,255,255,.1); background: rgba(255,255,255,.05); color: var(--t);
   font-weight: 600; white-space: nowrap; cursor: pointer; }
 .gl-tab .n { min-width: 40px; height: 36px; padding: 0 10px; font-size: 19px; border-radius: 999px; background: rgba(255,255,255,.1);
@@ -34,6 +34,7 @@ body.gl-page .content-wrapper { padding: 0; }
 
 /* add bar */
 .gl-add { display: flex; gap: 14px; position: relative; }
+.gl-add[hidden] { display: none; }
 .gl-in { flex: 1; min-width: 0; display: flex; align-items: center; gap: 14px; height: 84px; border-radius: 22px; padding: 0 26px;
   background: var(--in); border: 2px solid var(--in-b); margin: 0; cursor: text; }
 .gl-in:focus-within { border-color: var(--acc); box-shadow: 0 0 0 4px color-mix(in srgb, var(--acc) 25%, transparent); }
@@ -77,7 +78,7 @@ html.theme-night .gl-sug b { color: #fff3e0; }
 .gl-note.red svg { color: #fca5a5; }
 .gl-note.amber { background: rgba(180,83,9,.22); border-color: rgba(251,191,36,.45); }
 .gl-note.amber svg { color: #fcd34d; }
-.gl-note .act { display: inline-flex; margin-top: 10px; min-height: 48px; padding: 0 16px; align-items: center; border-radius: 12px;
+.gl-note .act { display: inline-flex; margin-top: 10px; min-height: var(--hit); padding: 0 16px; align-items: center; border-radius: 12px;
   border: 2px solid rgba(255,255,255,.3); font-weight: 700; background: transparent; color: var(--t); font: inherit; font-weight: 700; cursor: pointer; }
 
 /* category cards */
@@ -119,11 +120,11 @@ html.theme-night .gl-item .box { border-color: rgba(243,227,204,.55); }
 .gl-x h2 .c { letter-spacing: 0; }
 .gl-x h2 .tip { margin-left: auto; letter-spacing: 0; text-transform: none; font-weight: 400; }
 .gl-xg { display: grid; grid-template-columns: repeat(var(--xcols), minmax(0, 1fr)); column-gap: 24px; }
-.gl-x .gl-item { min-height: 60px; font-size: 22px; }
-.gl-x .gl-item .hit { width: 52px; height: 52px; }
+.gl-x .gl-item { min-height: 64px; font-size: 22px; }
+.gl-x .gl-item .hit { width: var(--hit); height: var(--hit); }
 .gl-x .gl-item .box { width: 32px; height: 32px; }
 .gl-more { display: flex; align-items: center; gap: 16px; padding-top: 12px; }
-.gl-more button { display: inline-flex; align-items: center; height: 56px; padding: 0 24px; font-size: 21px; border-radius: 12px;
+.gl-more button { display: inline-flex; align-items: center; height: 64px; padding: 0 24px; font-size: 21px; border-radius: 12px;
   border: 2px solid rgba(255,255,255,.25); font-weight: 700; background: transparent; color: var(--t); font-family: inherit; cursor: pointer; }
 .gl-more .hint { color: var(--mut); font-size: 19px; }
 
@@ -132,17 +133,23 @@ html.theme-night .gl-item .box { border-color: rgba(243,227,204,.55); }
   background: var(--snack); border: 1px solid rgba(255,255,255,.18); box-shadow: 0 18px 40px rgba(0,0,0,.6); color: var(--t); z-index: 30;
   height: 84px; padding: 0 14px 0 30px; border-radius: 20px; font-size: 26px; max-width: calc(100% - 40px); }
 .gl-snack[hidden] { display: none; }
+/* room under the last rows for the snackbar while it shows, so it never has to cover them */
+.gl.snacking { padding-bottom: 260px; }
+/* switching lists: the old list's rows and the add bar can't be used until the new one shows */
+.gl.switching .gl-cats, .gl.switching .gl-x { opacity: .45; pointer-events: none; }
+.gl.switching .gl-add { pointer-events: none; }
 .gl-snack .ok { color: #4ade80; }
 .gl-snack .ok svg { width: 32px; height: 32px; }
 .gl-snack .msg { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.gl-snack button { height: 60px; padding: 0 30px; font-size: 25px; border-radius: 12px; border: 2px solid var(--acc); color: var(--acc-t);
+.gl-snack button { height: 64px; padding: 0 30px; font-size: 25px; border-radius: 12px; border: 2px solid var(--acc); color: var(--acc-t);
   font-weight: 700; background: transparent; font-family: inherit; cursor: pointer; flex: none; }
-.gl-dim { position: fixed; inset: 0; background: rgba(0,0,0,.45); z-index: 25; }
+/* the hub's pop-up dim (.bdh-sheet-scrim) */
+.gl-dim { position: fixed; inset: 0; background: rgba(0,0,0,.55); z-index: 25; }
 .gl-dim[hidden], .gl-pop[hidden], .gl-sug[hidden] { display: none; }
 .gl-pop { position: fixed; z-index: 26; width: 520px; max-width: calc(100% - 32px); max-height: calc(100% - 40px); overflow-y: auto;
   left: 50%; top: 50%; transform: translate(-50%, -50%); background: var(--pop); border: 1px solid rgba(255,255,255,.18);
   box-shadow: 0 24px 60px rgba(0,0,0,.6); border-radius: 18px; }
-.gl-pop .hd { color: var(--t); font-weight: 600; font-size: 19px; padding: 18px 24px; overflow-wrap: anywhere; line-height: 1.35; }
+.gl-pop .hd { color: var(--t); font-weight: 600; font-size: 22px; padding: 18px 24px; overflow-wrap: anywhere; line-height: 1.35; }
 .gl-pop .hd .k { display: block; color: var(--mut); font-weight: 400; font-size: .85em; margin-bottom: 2px; }
 .gl-pop .mi { display: flex; align-items: center; gap: 16px; width: 100%; height: 72px; padding: 0 24px; font-size: 26px; text-align: left;
   border: 0; border-top: 1px solid rgba(255,255,255,.08); background: transparent; color: var(--t); font-family: inherit; cursor: pointer; text-decoration: none; }
@@ -179,7 +186,7 @@ html.theme-night .gl-item .box { border-color: rgba(243,227,204,.55); }
   .gl-cat h2, .gl-x h2 { font-size: 14px; height: 28px; min-height: 28px; }
   .gl-item .meta { font-size: 15px; }
   .gl-x .gl-item { min-height: 48px; font-size: 18px; }
-  .gl-x .gl-item .hit { width: 44px; height: 44px; }
+  .gl-x .gl-item .hit { width: 48px; height: 48px; }
   .gl-x .gl-item .box { width: 26px; height: 26px; }
   .gl-more button { height: 48px; font-size: 17px; padding: 0 18px; }
   .gl-more .hint { font-size: 15px; }
@@ -189,6 +196,8 @@ html.theme-night .gl-item .box { border-color: rgba(243,227,204,.55); }
   .gl-snack { height: 64px; font-size: 19px; padding: 0 10px 0 22px; border-radius: 16px; bottom: 20px; }
   .gl-snack button { height: 48px; font-size: 18px; padding: 0 22px; }
   .gl-pop .mi { height: 60px; font-size: 20px; }
+  .gl-pop .hd { font-size: 18px; }
+  .gl.snacking { padding-bottom: 200px; }
   .gl-empty { font-size: 18px; } .gl-empty b { font-size: 23px; }
 }
 @media (max-width: 1099px) { .gl { --cols: 2; --xcols: 2; } }
@@ -235,6 +244,7 @@ html.theme-night .gl-item .box { border-color: rgba(243,227,204,.55); }
   .gl-snack button { height: 48px; padding: 0 18px; font-size: 17px; }
   .gl-pop { left: 0; right: 0; bottom: 0; top: auto; width: auto; max-width: none; transform: none; border-radius: 18px 18px 0 0; max-height: 80%; }
   .gl-pop .hd { font-size: 15px; padding: 16px 18px 12px; }
+  .gl.snacking { padding-bottom: 180px; }
   .gl-pop .mi { height: 56px; padding: 0 18px; font-size: 18px; }
   .gl-pop .mi svg { width: 22px; height: 22px; }
   .gl-empty { padding: 20px 0 4px; font-size: 16px; } .gl-empty b { font-size: 21px; margin-bottom: 4px; }

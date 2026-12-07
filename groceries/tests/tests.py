@@ -2,7 +2,10 @@
 
 Every name here is invented fixture data.
 """
+import asyncio
 import json
+import threading
+import time
 import types
 from unittest.mock import patch
 
@@ -54,8 +57,30 @@ class FakeOG:
         ]
         self.writes = []
         self.reads = 0
-        self.fail_add = self.fail_remove = self.fail_next_read = False
+        # op ("add", "remove", "cross", "uncross", "read") -> how it fails, once per entry:
+        # "reject" (refused, nothing changed), "lost" (done, then the answer is lost),
+        # "timeout" (not done, no answer), "error" (a JSON answer naming an error).
+        self.fail = {}
         self.next_id = 100
+        self.read_delay = 0
+        self.id_in_answer = True
+
+    async def _failing(self, op, change):
+        mode = self.fail.get(op)
+        if isinstance(mode, list):
+            mode = mode.pop(0) if mode else None
+        else:
+            self.fail.pop(op, None)
+        if mode == "reject":
+            raise cloud.HttpStatus(400)
+        if mode == "timeout":
+            raise asyncio.TimeoutError()
+        if mode == "error":
+            return {"error": "Refused"}
+        answer = change()
+        if mode == "lost":
+            raise asyncio.TimeoutError()
+        return answer
 
     def _bump(self):
         self.version += 1
@@ -65,15 +90,18 @@ class FakeOG:
 
     async def get_my_lists(self):
         self.reads += 1
+        if self.read_delay:
+            await asyncio.sleep(self.read_delay)
         return {"shoppingLists": [
             {"id": k, "name": v["name"], "versionId": f"v{self.version}",
-             "activeCount": sum(1 for i in v["items"] if "crossedOffAt" not in i)} for k, v in self.lists.items()]}
+             # Like the real service, activeCount can't be trusted (it counts crossed-off items here).
+             "activeCount": len(v["items"]) + 7} for k, v in self.lists.items()]}
 
     async def get_list_items(self, list_id):
         self.reads += 1
-        if self.fail_next_read:
-            self.fail_next_read = False
-            raise RuntimeError("session expired")
+        if self.fail.get("read"):
+            self.fail.pop("read")
+            raise cloud.HttpStatus(503)
         return {"list": {"id": list_id, "items": [dict(i) for i in self._list(list_id)]}}
 
     async def get_category_items(self):
@@ -84,38 +112,66 @@ class FakeOG:
 
     async def add_item_to_list(self, list_id, value, category="uncategorized", auto_category=False, note=None):
         self.writes.append(("add", list_id, value, None if auto_category else category))
-        if self.fail_add:
-            raise RuntimeError("add failed")
-        self.next_id += 1
-        cat = category if not auto_category else next(
-            (m.get("categoryId") for m in self.master if m["value"] == value), None)
-        self._list(list_id).append(raw(f"n{self.next_id}", value, cat))
-        self._bump()
-        return {"command": "insertItem", "itemId": f"n{self.next_id}"}
+
+        def change():
+            self.next_id += 1
+            cat = category if not auto_category else next(
+                (m.get("categoryId") for m in self.master if m["value"] == value), None)
+            # Like OurGroceries: "uncategorized" (the library's default) files it under no category.
+            self._list(list_id).append(raw(f"n{self.next_id}", value, None if cat == "uncategorized" else cat))
+            self._bump()
+            return {"command": "insertItem", **({"itemId": f"n{self.next_id}"} if self.id_in_answer else {})}
+        return await self._failing("add", change)
 
     async def remove_item_from_list(self, list_id, item_id):
         self.writes.append(("remove", list_id, item_id))
-        if self.fail_remove:
-            raise RuntimeError("remove failed")
-        self.lists[list_id]["items"] = [i for i in self._list(list_id) if i["id"] != item_id]
-        self._bump()
+
+        def change():
+            self.lists[list_id]["items"] = [i for i in self._list(list_id) if i["id"] != item_id]
+            self._bump()
+            return {"command": "deleteItem"}
+        return await self._failing("remove", change)
 
     async def toggle_item_crossed_off(self, list_id, item_id, cross_off=False):
-        self.writes.append(("cross" if cross_off else "uncross", list_id, item_id))
-        for i in self._list(list_id):
-            if i["id"] == item_id:
-                if cross_off:
-                    i["crossedOffAt"] = 9000
-                else:
-                    i.pop("crossedOffAt", None)
-        self._bump()
+        op = "cross" if cross_off else "uncross"
+        self.writes.append((op, list_id, item_id))
+
+        def change():
+            for i in self._list(list_id):
+                if i["id"] == item_id:
+                    if cross_off:
+                        i["crossedOffAt"] = 9000
+                    else:
+                        i.pop("crossedOffAt", None)
+            self._bump()
+            return {"command": "setItemCrossedOff"}
+        return await self._failing(op, change)
 
     def values(self, list_id, crossed=False):
         return [i["value"] for i in self._list(list_id) if ("crossedOffAt" in i) == crossed]
 
+    def find(self, list_id, value):
+        return [i for i in self._list(list_id) if i["value"] == value]
+
+
+def rewire_host():
+    """Put back the host's SDK backends after a FakeBroker install.
+
+    ``rpc.uninstall`` resets the SDK to its in-process defaults, which in the
+    hub's test process drops the hub's own settings store and vault, so later
+    hub-side tests (the guest tool catalog) would read nothing. The hub wires
+    them in ``hub_settings``' ``ready()``, which is idempotent; in the app
+    runtime there is nothing to put back.
+    """
+    from django.apps import apps
+
+    if apps.is_installed("hub_settings"):
+        apps.get_app_config("hub_settings").ready()
+
 
 class Fresh:
     def setUp(self):
+        self.addCleanup(rewire_host)  # runs last, after broker.stop
         self.broker = FakeBroker(install=True, app_id="groceries").start()
         self.addCleanup(self.broker.stop)
         self.broker.settings[("groceries", "email")] = "family@example.com"
@@ -124,8 +180,12 @@ class Fresh:
         self.logins = []
         self.refuse = False
 
+        self.login_delay = 0
+
         async def factory(email, password):
             self.logins.append(email)
+            if self.login_delay:
+                await asyncio.sleep(self.login_delay)
             if self.refuse:
                 raise InvalidLoginException("bad")
             return self.fake
@@ -212,6 +272,16 @@ class ModelTests(SimpleTestCase):
         self.assertEqual(model.fuzzy(its, "egg")["id"], "1")
         self.assertIsNone(model.fuzzy(its, "milk"))  # crossed off already
 
+    def test_fuzzy_prefers_exact_and_refuses_to_guess(self):
+        its = model.items({"list": {"items": [raw("1", "milk"), raw("2", "oat milk"), raw("3", "milk chocolate"),
+                                               raw("4", "cheddar"), raw("5", "cheddar crackers")]}})
+        self.assertEqual(model.fuzzy(its, "Milk")["id"], "1")  # exact beats the partial matches
+        self.assertEqual(model.fuzzy(its, "cheddar")["id"], "4")
+        self.assertIsNone(model.fuzzy(its, "butter"))
+        with self.assertRaises(model.Ambiguous) as caught:
+            model.fuzzy(its, "ched")
+        self.assertEqual(caught.exception.names, ["cheddar", "cheddar crackers"])
+
     def test_default_primary(self):
         lists = [{"id": "a", "name": "Hardware", "count": 9}, {"id": "b", "name": "groceries", "count": 1}]
         self.assertEqual(model.pick_default_primary(lists), "b")
@@ -237,7 +307,8 @@ class ProxyTests(SimpleTestCase):
         cloud.use_proxy_env(module)  # idempotent
         module.aiohttp.ClientSession()
         module.aiohttp.ClientSession(trust_env=False)
-        self.assertEqual(made, [{"trust_env": True}, {"trust_env": False}])
+        self.assertEqual(made, [{"trust_env": True, "raise_for_status": cloud._check_status},
+                                {"trust_env": False, "raise_for_status": cloud._check_status}])
         self.assertIs(module.aiohttp.ClientTimeout, object)
 
     def test_the_real_library_uses_aiohttp_from_its_module(self):
@@ -283,7 +354,28 @@ class ServiceTests(Fresh, TestCase):
         self.assertEqual([i["value"] for i in lst["crossed"]], ["bananas", "basil"])
         self.assertEqual(lst["crossed_total"], 3)
         self.assertEqual(page["lists"][0]["count"], 5)
+        self.assertEqual(lst["count"], 5)
         self.assertIn("Jalapeo peppers", [i["text"] for s in lst["sections"] for i in s["items"]])
+
+    def test_counts_come_from_the_items_not_active_count(self):
+        service.save_choice(["L1", "L2", "L3"], "L1", service.overview()[0])
+        page = service.page("L1")  # the fake's activeCount is deliberately wrong
+        self.assertEqual({l["name"]: l["count"] for l in page["lists"]},
+                         {"Groceries": 5, "Hardware Store": 2, "Camping Trip": 0})
+
+    def test_a_list_that_cant_be_read_has_no_count_rather_than_zero(self):
+        service.save_choice(["L1", "L2"], "L1", service.overview()[0])
+        service.overview()
+        real = self.fake.get_list_items
+
+        async def flaky(list_id):
+            if list_id == "L2":
+                raise cloud.HttpStatus(503)
+            return await real(list_id)
+
+        self.fake.get_list_items = flaky
+        page = service.page("L1")
+        self.assertEqual({l["name"]: l["count"] for l in page["lists"]}, {"Groceries": 5, "Hardware Store": None})
 
     def test_add_puts_back_crossed_and_ignores_duplicates(self):
         self.assertEqual(service.add("L1", "Bananas")["result"], "put_back")
@@ -311,24 +403,170 @@ class ServiceTests(Fresh, TestCase):
         self.assertNotIn("apples", self.fake.values("L1"))
         self.assertIn("apples", self.fake.values("L2"))
         self.assertEqual(self.fake.writes, [("add", "L2", "apples", "c1"), ("remove", "L1", "i1")])
+        self.assertEqual(done["undo"]["target"], {"list": "L2", "prior": "absent", "id": "n101", "created_id": "n101"})
 
-    def test_move_with_a_failed_add_changes_nothing(self):
+    def test_move_keeps_an_uncategorized_item_uncategorized(self):
+        service.save_choice(["L1", "L2"], "L2", service.overview()[0])
+        service.move("h1", "L2", "L1")
+        self.assertEqual(self.fake.writes[0], ("add", "L1", "wood screws", service.NO_CATEGORY))
+        self.assertNotIn("categoryId", self.fake.find("L1", "wood screws")[0])
+
+    def _two(self):
         service.save_choice(["L1", "L2"], "L1", service.overview()[0])
-        self.fake.fail_add = True
-        with self.assertRaises(service.MoveFailed):
-            service.move("i1", "L1", "L2")
+
+    def test_move_with_a_refused_add_changes_nothing(self):
+        self._two()
+        for mode in ("reject", "error"):
+            self.fake.fail["add"] = mode
+            with self.assertRaises(service.MoveFailed):
+                service.move("i1", "L1", "L2")
         self.assertIn("apples", self.fake.values("L1"))
         self.assertNotIn("apples", self.fake.values("L2"))
+        self.assertEqual([w[0] for w in self.fake.writes], ["add", "add"])
+
+    def test_move_add_with_no_answer_and_nothing_added_is_unknown_and_leaves_the_source(self):
+        self._two()
+        self.fake.fail["add"] = "timeout"
+        with self.assertRaises(cloud.Unknown):
+            service.move("i1", "L1", "L2")
+        self.assertIn("apples", self.fake.values("L1"))
         self.assertEqual([w[0] for w in self.fake.writes], ["add"])
 
-    def test_move_with_a_failed_delete_is_partial(self):
-        service.save_choice(["L1", "L2"], "L1", service.overview()[0])
-        self.fake.fail_remove = True
+    def test_move_add_done_but_answer_lost_still_moves(self):
+        self._two()
+        self.fake.fail["add"] = "lost"
         done = service.move("i1", "L1", "L2")
-        self.assertEqual(done["result"], "partial")
-        self.assertEqual(done["from"]["name"], "Groceries")
+        self.assertEqual(done["result"], "moved")
+        self.assertEqual(done["undo"]["target"]["created_id"], "n101")
+
+    def test_move_with_a_refused_delete_is_partial(self):
+        self._two()
+        for mode in ("reject", "error", "timeout"):
+            self.fake.lists["L2"]["items"] = []
+            self.fake.fail["remove"] = mode
+            done = service.move("i1", "L1", "L2")
+            self.assertEqual(done["result"], "partial", mode)
+            self.assertEqual(done["from"]["name"], "Groceries")
+            self.assertIn("apples", self.fake.values("L1"))
+            self.assertIn("apples", self.fake.values("L2"))
+
+    def test_move_delete_done_but_answer_lost_is_moved(self):
+        self._two()
+        self.fake.fail["remove"] = "lost"
+        self.assertEqual(service.move("i1", "L1", "L2")["result"], "moved")
+        self.assertNotIn("apples", self.fake.values("L1"))
+
+    def test_move_delete_unanswered_and_unreadable_is_unsure(self):
+        self._two()
+        self.fake.fail["remove"] = "timeout"
+        real = self.fake.get_list_items
+
+        async def after_delete(list_id):
+            if ("remove", "L1", "i1") in self.fake.writes:
+                raise cloud.HttpStatus(503)
+            return await real(list_id)
+
+        self.fake.get_list_items = after_delete
+        self.assertEqual(service.move("i1", "L1", "L2")["result"], "unsure")
+
+    def test_move_to_a_list_where_it_is_already_active(self):
+        self._two()
+        self.fake.lists["L2"]["items"].append(raw("h9", "Apples", "c9"))
+        done = service.move("i1", "L1", "L2")
+        self.assertEqual(done["result"], "moved")
+        self.assertEqual([w[0] for w in self.fake.writes], ["remove"])
+        self.assertEqual(self.fake.find("L2", "Apples")[0]["categoryId"], "c9")  # keeps its own
+        self.assertEqual(done["undo"]["target"]["prior"], "active")
+
+    def test_move_to_a_list_where_it_is_crossed_off_puts_it_back(self):
+        self._two()
+        self.fake.lists["L2"]["items"].append(raw("h9", "apples", "c1", 500))
+        done = service.move("i1", "L1", "L2")
+        self.assertEqual([w[:3] for w in self.fake.writes], [("uncross", "L2", "h9"), ("remove", "L1", "i1")])
+        self.assertEqual(self.fake.values("L2").count("apples"), 1)
+        self.assertEqual(done["undo"]["target"]["prior"], "crossed")
+
+    def test_undo_a_move_to_an_absent_target_deletes_only_what_it_created(self):
+        self._two()
+        done = service.move("x2", "L1", "L2")  # bananas, crossed off, Produce
+        self.fake.writes.clear()
+        back = service.unmove(done["undo"])
+        self.assertEqual(back["result"], "undone")
+        self.assertNotIn("bananas", self.fake.values("L2") + self.fake.values("L2", crossed=True))
+        restored = self.fake.find("L1", "bananas")
+        self.assertEqual(len(restored), 1)
+        self.assertIn("crossedOffAt", restored[0])  # crossed off, as it was
+        self.assertEqual(restored[0]["categoryId"], "c1")
+        self.assertIn(("remove", "L2", done["undo"]["target"]["created_id"]), self.fake.writes)
+
+    def test_undo_never_deletes_a_target_entry_that_was_already_there(self):
+        self._two()
+        self.fake.lists["L2"]["items"].append(raw("h9", "apples", "c1"))
+        done = service.move("i1", "L1", "L2")
+        self.fake.writes.clear()
+        self.assertEqual(service.unmove(done["undo"])["result"], "undone")
+        self.assertEqual(self.fake.values("L2").count("apples"), 1)
+        self.assertNotIn("remove", [w[0] for w in self.fake.writes])
         self.assertIn("apples", self.fake.values("L1"))
-        self.assertIn("apples", self.fake.values("L2"))
+
+    def test_undo_crosses_off_a_target_entry_it_put_back(self):
+        self._two()
+        self.fake.lists["L2"]["items"].append(raw("h9", "apples", "c1", 500))
+        done = service.move("i1", "L1", "L2")
+        service.unmove(done["undo"])
+        self.assertIn("apples", self.fake.values("L2", crossed=True))
+        self.assertIn("apples", self.fake.values("L1"))
+
+    def test_undo_leaves_a_target_entry_someone_replaced(self):
+        self._two()
+        done = service.move("i1", "L1", "L2")
+        created = done["undo"]["target"]["created_id"]
+        self.fake.lists["L2"]["items"] = [i for i in self.fake._list("L2") if i["id"] != created]
+        self.fake.lists["L2"]["items"].append(raw("h77", "apples"))  # re-added elsewhere: not ours
+        service.unmove(done["undo"])
+        self.assertEqual(self.fake.find("L2", "apples")[0]["id"], "h77")
+
+    def test_no_undo_when_the_created_entry_cant_be_identified(self):
+        self._two()
+        self.fake.id_in_answer = False
+        # Absent target; two new "apples" appear (someone else added one too) and the answer names neither.
+        real_add = self.fake.add_item_to_list
+
+        async def racing_add(list_id, value, **kw):
+            self.fake._list(list_id).append(raw("other", value))
+            return await real_add(list_id, value, **kw)
+
+        self.fake.add_item_to_list = racing_add
+        done = service.move("i1", "L1", "L2")
+        self.assertIsNone(done["undo"])
+
+    def test_undo_with_a_refused_or_lost_target_step(self):
+        self._two()
+        for mode, result in (("reject", "partial"), ("timeout", "partial"), ("lost", "undone")):
+            self.fake.lists["L2"]["items"] = []
+            if "apples" not in self.fake.values("L1"):
+                self.fake.lists["L1"]["items"].append(raw("i1", "apples", "c1"))
+            done = service.move("i1", "L1", "L2")
+            self.fake.fail["remove"] = mode
+            back = service.unmove(done["undo"])
+            self.assertEqual(back["result"], result, mode)
+            self.assertIn("apples", self.fake.values("L1"))
+            self.fake.lists["L1"]["items"] = [i for i in self.fake._list("L1") if i["value"] != "apples"]
+            self.fake.lists["L1"]["items"].append(raw("i1", "apples", "c1"))
+
+    def test_undo_whose_source_put_back_is_refused_says_so(self):
+        self._two()
+        done = service.move("i1", "L1", "L2")
+        self.fake.fail["add"] = "reject"
+        with self.assertRaises(cloud.Rejected):
+            service.unmove(done["undo"])
+        self.assertIn("apples", self.fake.values("L2"))  # the target is left alone too
+
+    def test_undo_rejects_a_bad_token(self):
+        for bad in (None, {}, {"source": {}, "target": {}}, {"source": {"list": "L1", "value": "x"},
+                                                             "target": {"list": "L2", "prior": "deleted"}}):
+            with self.assertRaises(service.Invalid):
+                service.unmove(bad)
 
     def test_remove_and_restore(self):
         gone = service.remove("L1", "x1")["item"]
@@ -336,17 +574,123 @@ class ServiceTests(Fresh, TestCase):
         service.restore("L1", gone["value"], gone["cat"], gone["crossed_at"] is not None)
         self.assertIn("yogurt", self.fake.values("L1", crossed=True))
 
-    def test_expired_session_reads_retry_once_with_a_fresh_sign_in(self):
-        self.fake.fail_next_read = True
-        self.assertEqual(service.page()["list"]["name"], "Groceries")
-        self.assertEqual(len(self.logins), 2)
+    def test_a_failed_read_is_an_error_not_a_retry(self):
+        service.lists()
+        self.fake.fail["read"] = True
+        with self.assertRaises(cloud.CloudError):
+            service.items("L1", "v-new")
+        self.assertEqual(len(self.logins), 1)
 
     def test_writes_are_never_retried(self):
         service.lists()
-        self.fake.fail_add = True
-        with self.assertRaises(cloud.CloudError):
-            service.add("L1", "kiwi")
-        self.assertEqual([w for w in self.fake.writes if w[0] == "add"], [("add", "L1", "kiwi", None)])
+        for mode, exc in (("reject", cloud.Rejected), ("error", cloud.Rejected), ("timeout", cloud.Unknown)):
+            self.fake.writes.clear()
+            self.fake.fail["add"] = mode
+            with self.assertRaises(exc, msg=mode):
+                service.add("L1", "kiwi")
+            self.assertEqual([w for w in self.fake.writes if w[0] == "add"], [("add", "L1", "kiwi", None)])
+
+    def test_add_done_but_answer_lost_counts_as_added(self):
+        self.fake.fail["add"] = "lost"
+        self.assertEqual(service.add("L1", "kiwi")["result"], "added")
+        self.assertEqual(self.fake.values("L1").count("kiwi"), 1)
+
+    def test_cross_and_remove_check_their_answers(self):
+        self.fake.fail["cross"] = "lost"
+        service.cross("L1", "i1")
+        self.assertIn("apples", self.fake.values("L1", crossed=True))
+        self.fake.fail["uncross"] = "timeout"
+        with self.assertRaises(cloud.Unknown):
+            service.cross("L1", "i1", False)
+        self.fake.fail["remove"] = "error"
+        with self.assertRaises(cloud.Rejected):
+            service.remove("L1", "i2")
+        self.assertIn("oat milk", self.fake.values("L1"))
+
+    def test_unreadable_answer_is_unknown_not_success(self):
+
+        async def garbled(list_id, item_id):
+            return "<html>oops</html>"  # nothing changed, and the answer isn't JSON
+
+        self.fake.remove_item_from_list = garbled
+        with self.assertRaises(cloud.Unknown):
+            service.remove("L1", "i2")
+
+    def test_restore_never_duplicates_and_keeps_uncategorized(self):
+        service.save_choice(["L1", "L2"], "L1", service.overview()[0])
+        gone = service.remove("L2", "h1")["item"]
+        service.restore("L2", gone["value"], gone["cat"], False)
+        service.restore("L2", gone["value"], gone["cat"], False)
+        self.assertEqual(self.fake.values("L2").count("wood screws"), 1)
+        self.assertNotIn("categoryId", self.fake.find("L2", "wood screws")[0])
+
+    def test_concurrent_cold_reads_sign_in_once(self):
+        self.login_delay = 0.2
+        out, errors = [], []
+
+        def go():
+            try:
+                out.append(service.overview()[0])
+            except Exception as exc:  # noqa: BLE001
+                errors.append(exc)
+
+        threads = [threading.Thread(target=go) for _ in range(5)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(10)
+        self.assertEqual(errors, [])
+        self.assertEqual(len(out), 5)
+        self.assertEqual(len(self.logins), 1)
+        self.assertEqual(self.fake.reads, 1)  # one shared request too
+
+    def test_an_old_accounts_read_is_not_kept_for_the_new_account(self):
+        self.fake.read_delay = 0.3
+        box = {}
+        t = threading.Thread(target=lambda: box.setdefault("v", cloud.read("overview", 60, lambda c: c.get_my_lists())))
+        t.start()
+        time.sleep(0.1)
+        with patch.object(cloud, "credentials", return_value=("other@example.com", "pw2")):
+            cloud._generation()
+            t.join(5)
+            self.assertIn("v", box)
+            self.assertEqual(cloud.cache_size(), 0)
+            self.assertIsNone(cloud.last("overview"))
+
+    def test_a_new_list_version_replaces_the_old_one(self):
+        service.items("L1", "v1")
+        service.items("L1", "v2")
+        service.items("L2", "v1")
+        self.assertEqual(sorted(k for k in cloud._cache if k.startswith("list:")), ["list:L1:v2", "list:L2:v1"])
+
+    def test_429_backs_off_without_sending(self):
+        service.lists()
+
+        async def busy(list_id):
+            raise cloud.HttpStatus(429, retry_after=30)
+
+        self.fake.get_list_items = busy
+        with self.assertRaises(cloud.Throttled):
+            service.items("L1", "v9")
+        self.assertGreater(cloud._bridge.cooling(), 20)
+        writes = list(self.fake.writes)
+        with self.assertRaises(cloud.Throttled):
+            cloud.write(lambda c: c.add_item_to_list("L1", "kiwi"))
+        self.assertEqual(self.fake.writes, writes)
+
+    def test_login_refused_on_a_write_is_not_unknown(self):
+        self.refuse = True
+        with self.assertRaises(cloud.LoginRefused):
+            cloud.write(lambda c: c.add_item_to_list("L1", "kiwi"))
+
+        async def down(email, password):
+            raise OSError("no route")
+
+        cloud.reset()
+        with patch.object(cloud, "client_factory", down):
+            with self.assertRaises(cloud.Rejected):  # never signed in, so never sent
+                cloud.write(lambda c: c.add_item_to_list("L1", "kiwi"))
+        self.assertEqual(self.fake.writes, [])
 
     def test_login_refused(self):
         self.refuse = True
@@ -419,11 +763,19 @@ class ViewTests(Fresh, TestCase):
     def test_errors_are_words_not_traces(self):
         self.admin()
         service.save_choice(["L1", "L2"], "L1", service.overview()[0])
-        self.fake.fail_add = True
+        self.fake.fail["add"] = "reject"
         r = self.client.post(reverse("groceries_act"), json.dumps({"op": "move", "list": "L1", "item": "i1", "to": "L2"}),
                              content_type="application/json")
         self.assertEqual((r.status_code, r.json()["error"]), (502, "move_failed"))
         self.assertNotIn("Error", r.json()["message"])
+        self.fake.fail["add"] = "timeout"
+        r = self.client.post(reverse("groceries_act"), json.dumps({"op": "add", "list": "L1", "value": "kiwi"}),
+                             content_type="application/json")
+        self.assertEqual((r.status_code, r.json()["error"]), (504, "unknown"))
+        self.fake.fail["remove"] = "reject"
+        r = self.client.post(reverse("groceries_act"), json.dumps({"op": "remove", "list": "L1", "item": "i2"}),
+                             content_type="application/json")
+        self.assertEqual((r.status_code, r.json()["error"]), (502, "rejected"))
         r = self.client.post(reverse("groceries_act"), json.dumps({"op": "nope", "list": "L1"}),
                              content_type="application/json")
         self.assertEqual(r.status_code, 400)
@@ -516,10 +868,44 @@ class VoiceTests(Fresh, TestCase):
         self.assertTrue(said.startswith("Groceries has 4 items: Jalapeo peppers, oat milk, sourdough"))
 
     def test_unreachable_is_said_in_words(self):
-        self.fake.fail_add = True
+        self.refuse = False
+
+        async def down(email, password):
+            raise OSError("no route")
+
+        with patch.object(cloud, "client_factory", down):
+            with self.assertRaises(ToolError) as caught:
+                assistant.run_tool("add_items", {"items": "kiwi"}, mode=ADMIN)
+        self.assertIn("OurGroceries", str(caught.exception))
+        self.assertEqual(self.fake.writes, [])
+
+    def test_an_unanswered_add_is_not_claimed(self):
+        self.fake.fail["add"] = "timeout"
+        said = ""
+        try:
+            said = assistant.run_tool("add_items", {"items": "kiwi"}, mode=ADMIN)
+        except ToolError as exc:
+            said = str(exc)
+        self.assertIn("can't tell", said)
+        self.assertNotIn("Added kiwi", said)
+
+    def test_ambiguous_list_asks_and_changes_nothing(self):
+        self.fake.lists["L4"] = {"name": "Hardware Extras", "items": []}
+        service.save_choice(["L1", "L2", "L4"], "L1", service.overview()[0])
         with self.assertRaises(ToolError) as caught:
-            assistant.run_tool("add_items", {"items": "kiwi"}, mode=ADMIN)
-        self.assertIn("can't reach OurGroceries", str(caught.exception))
+            assistant.run_tool("add_items", {"items": "nails", "list": "hardware"}, mode=ADMIN)
+        self.assertIn("Which list", str(caught.exception))
+        self.assertEqual(self.fake.writes, [])
+        said = assistant.run_tool("add_items", {"items": "nails", "list": "Hardware Store"}, mode=ADMIN)
+        self.assertEqual(said, "Added nails to Hardware Store.")  # an exact name wins
+
+    def test_ambiguous_item_asks_and_changes_nothing(self):
+        self.fake.lists["L1"]["items"] += [raw("i8", "cheddar"), raw("i9", "cheddar crackers")]
+        with self.assertRaises(ToolError) as caught:
+            assistant.run_tool("cross_off", {"item": "ched"}, mode=ADMIN)
+        self.assertIn("cheddar or cheddar crackers", str(caught.exception))
+        self.assertEqual(self.fake.writes, [])
+        self.assertEqual(assistant.run_tool("cross_off", {"item": "cheddar"}, mode=ADMIN), "Crossed off cheddar.")
 
 
 class GuestCatalogTests(TestCase):

@@ -6,6 +6,24 @@ on:
 permissions:
   contents: read
 jobs:
+  browser:
+    # The page in Chromium against an in-memory OurGroceries: list binding, stale answers, touch targets.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install
+        run: |
+          python -m pip install "bdh-sdk[runtime] @ https://github.com/blackdiamondhub/bdh-sdk/releases/download/v0.66.0b2/bdh_sdk-0.66.0b2-py3-none-any.whl"
+          python -m pip install -e ".[test]"
+          python -m playwright install --with-deps chromium
+      - name: Browser tests
+        env:
+          GROCERIES_BROWSER_TESTS: "1"
+          PYTHONPATH: .
+        run: python -m django test groceries.tests.test_ui --settings=tests_settings -v 2
   hub:
     uses: blackdiamondhub/bdh-sdk/.github/workflows/app-ci.yml@v0
     with:

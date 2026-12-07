@@ -22,6 +22,11 @@
       return {'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c];
     });
   }
+  function count(n) {
+    // null: the list couldn't be read, so the count is unknown (never "empty").
+    if (n == null) return '';
+    return n ? n.toLocaleString('en-US') + (n === 1 ? ' item' : ' items') : 'empty';
+  }
   function isShown(id) { return cur.shown.indexOf(id) >= 0; }
   function byName(a, b) { return a.name.localeCompare(b.name, undefined, {sensitivity: 'base'}); }
   function name(id) { return byId[id] ? byId[id].name : ''; }
@@ -43,8 +48,9 @@
     rowsEl.innerHTML = rows.map(function (l) {
       var shown = isShown(l.id), prim = cur.primary === l.id;
       return '<div class="gl-row' + (shown ? '' : ' hid') + '" data-id="' + esc(l.id) + '">' +
+        // On phones the badge moves into the second line ("PRIMARY · 24 items") so the row stays two lines.
         '<div class="nm"><b>' + esc(l.name) + (prim ? '<span class="badge">PRIMARY</span>' : '') + '</b>' +
-        '<small>' + (l.count ? l.count + (l.count === 1 ? ' item' : ' items') : 'empty') + '</small></div>' +
+        '<small>' + (prim ? '<span class="badge2">PRIMARY<span class="sep"> · </span></span>' : '') + count(l.count) + '</small></div>' +
         '<div class="c"><label class="hst-tog"><input type="checkbox" data-show="1"' + (shown ? ' checked' : '') + (prim ? ' disabled' : '') +
         ' aria-label="Show ' + esc(l.name) + '"><span></span></label></div>' +
         '<div class="c"><label class="gl-rad"><input type="radio" name="gl-primary" data-primary="1"' + (prim ? ' checked' : '') +

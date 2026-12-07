@@ -199,20 +199,43 @@ def find(all_items, text):
     return on, off
 
 
+class Ambiguous(LookupError):
+    """More than one thing matches; ``names`` are the candidates' texts."""
+
+    def __init__(self, names):
+        super().__init__(", ".join(names))
+        self.names = list(names)
+
+
+def unique(candidates, tests, name_of):
+    """The candidate the first matching test picks, or None.
+
+    Tests run from strictest to loosest. The first test with any hits decides:
+    one hit (or several with the same text) is the answer; hits with different
+    texts raise :class:`Ambiguous` rather than guessing.
+    """
+    for test in tests:
+        hits = [c for c in candidates if test(name_of(c))]
+        if hits:
+            texts = list(dict.fromkeys(key(name_of(h)) for h in hits))
+            if len(texts) == 1:
+                return hits[0]
+            raise Ambiguous(list(dict.fromkeys(clean(name_of(h)) for h in hits)))
+    return None
+
+
 def fuzzy(items_, text):
-    """The active item that best matches spoken ``text``, or None."""
+    """The active item that matches spoken ``text``, or None; :class:`Ambiguous`
+    when the best kind of match fits more than one item."""
     k = key(text)
     if not k:
         return None
-    act = active(items_)
-    for test in (lambda v: v == k,
-                 lambda v: v.rstrip("s") == k.rstrip("s"),
-                 lambda v: re.search(r"(?:^|\W)" + re.escape(k), v) is not None,
-                 lambda v: k in v):
-        hits = [i for i in act if test(key(i["value"]))]
-        if hits:
-            return hits[0]
-    return None
+    return unique(active(items_),
+                  (lambda v: key(v) == k,
+                   lambda v: key(v).rstrip("s") == k.rstrip("s"),
+                   lambda v: re.search(r"(?:^|\W)" + re.escape(k), key(v)) is not None,
+                   lambda v: k in key(v)),
+                  lambda i: i["value"])
 
 
 def pick_default_primary(lists, crossed_counts=None):
@@ -225,7 +248,7 @@ def pick_default_primary(lists, crossed_counts=None):
     if not lists:
         return None
     counts = crossed_counts or {}
-    return max(lists, key=lambda l: (counts.get(l["id"], 0), l.get("count", 0)))["id"]
+    return max(lists, key=lambda l: (counts.get(l["id"], 0), l.get("count") or 0))["id"]
 
 
 def join_words(words) -> str:

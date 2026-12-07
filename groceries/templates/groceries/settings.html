@@ -17,7 +17,11 @@
   </div>
 </div>
 
-<div class="hst-note {% if state.note.level == 'ok' %}ok{% elif state.note.level == 'bad' %}bad{% else %}gl-neutral{% endif %}" id="gl-account">{{ state.note.text }}</div>
+<div class="hst-note {% if state.note.level == 'ok' %}ok{% elif state.note.level == 'bad' %}bad{% else %}gl-neutral{% endif %}" id="gl-account">
+  {% if not state.configured %}Enter your OurGroceries email and password on the <a href="#" data-bdh-nav="hub_settings_app" data-bdh-args='["groceries"]'>Shopping List settings</a> page.
+  {% elif state.note.code == 'login_refused' %}{{ state.note.text }} Check them on the <a href="#" data-bdh-nav="hub_settings_app" data-bdh-args='["groceries"]'>Shopping List settings</a> page.
+  {% else %}{{ state.note.text }}{% endif %}
+</div>
 
 {% if state.primary_missing %}
 <div class="hst-note gl-neutral" id="gl-missing">“{{ state.primary_missing }}” was deleted in OurGroceries, so this hub has no primary list.{% if state.stand_in %} {{ state.stand_in }} opens first and gets voice requests until you choose one.{% endif %}</div>
