@@ -445,6 +445,23 @@ class ServiceTests(Fresh, TestCase):
             self.assertNotIn("apples", self.fake.values("L2"), mode)
             self.assertEqual([w[0] for w in self.fake.writes], ["add"], mode)
 
+    def test_move_whose_target_id_holds_another_value_leaves_the_source(self):
+        # OurGroceries names a new id that's active on the target but holds something else.
+        self._two()
+        real_add = self.fake.add_item_to_list
+
+        async def wrong_row(list_id, value, **kw):
+            self.fake.writes.append(("add", list_id, value, kw.get("category")))
+            self.fake._list(list_id).append(raw("ghost", "paint thinner"))
+            return {"command": "insertItem", "itemId": "ghost"}
+
+        self.fake.add_item_to_list = wrong_row
+        self.addCleanup(setattr, self.fake, "add_item_to_list", real_add)
+        with self.assertRaises(cloud.Unknown):
+            service.move("i1", "L1", "L2")
+        self.assertIn("apples", self.fake.values("L1"))
+        self.assertNotIn("remove", [w[0] for w in self.fake.writes])
+
     def test_move_whose_target_cant_be_read_back_leaves_the_source(self):
         self._two()
         real = self.fake.get_list_items

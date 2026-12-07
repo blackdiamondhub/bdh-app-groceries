@@ -422,15 +422,16 @@ def restore(list_id, value, category=None, crossed_off=False):
     return {"result": "restored", "item": it}
 
 
-def _on_target(list_id, item_id):
-    """Positive evidence: a fresh read shows row ``item_id`` active on the list."""
+def _on_target(list_id, item_id, value):
+    """Positive evidence: a fresh read shows row ``item_id`` active on the list,
+    still holding ``value``."""
     if not item_id:
         return False
     try:
         row = _by_id(_fresh_items(list_id), item_id)
     except cloud.CloudError:
         return False
-    return row is not None and not model.crossed_off(row)
+    return row is not None and not model.crossed_off(row) and model.key(row["value"]) == model.key(value)
 
 
 def move(item_id, source_id, target_id):
@@ -474,7 +475,7 @@ def move(item_id, source_id, target_id):
     except cloud.CloudError as exc:
         # Refused, or reading the target failed before anything was sent.
         raise MoveFailed(str(exc)) from exc
-    if not _on_target(dst["id"], new.get("id")):
+    if not _on_target(dst["id"], new.get("id"), it["value"]):
         log.warning("move: the target doesn't show the item; the source is left alone")
         raise cloud.Unknown("OurGroceries didn't confirm it's on the other list")
     undo = None
