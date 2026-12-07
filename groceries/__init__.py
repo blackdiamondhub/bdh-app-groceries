@@ -1,0 +1,1 @@
+"""groceries hub app."""
