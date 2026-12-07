@@ -1,0 +1,54 @@
+{% extends 'hub_settings/_layout.html' %}
+{% load static %}
+
+{% block title %}Lists on this hub · Settings{% endblock %}
+
+{% block extra_head %}
+{{ block.super }}
+<link rel="stylesheet" href="{% static 'groceries/settings.css' %}">
+{% endblock %}
+
+{% block section %}
+<a class="gs-back" href="#" data-bdh-nav="hub_settings_app" data-bdh-args='["groceries"]'>‹ Shopping List settings</a>
+<div class="hst-head">
+  <div>
+    <h2>Lists on this hub</h2>
+    <p>Choose which OurGroceries lists this hub shows, and the primary list that opens first and gets voice requests.</p>
+  </div>
+</div>
+
+<div class="hst-note {% if state.note.level == 'ok' %}ok{% elif state.note.level == 'bad' %}bad{% else %}gl-neutral{% endif %}" id="gl-account">
+  {% if not state.configured %}Enter your OurGroceries email and password on the <a href="#" data-bdh-nav="hub_settings_app" data-bdh-args='["groceries"]'>Shopping List settings</a> page.
+  {% elif state.note.code == 'login_refused' %}{{ state.note.text }} Check them on the <a href="#" data-bdh-nav="hub_settings_app" data-bdh-args='["groceries"]'>Shopping List settings</a> page.
+  {% else %}{{ state.note.text }}{% endif %}
+</div>
+
+{% if state.primary_missing %}
+<div class="hst-note gl-neutral" id="gl-missing">“{{ state.primary_missing }}” was deleted in OurGroceries, so this hub has no primary list.{% if state.stand_in %} {{ state.stand_in }} opens first and gets voice requests until you choose one.{% endif %}</div>
+{% endif %}
+
+<form id="gl-set" data-save-url="{% url 'groceries_settings_save' %}" >
+  {% csrf_token %}
+  <div class="hst-card" id="gl-card" {% if not state.lists %}hidden{% endif %}>
+    <h3>OurGroceries lists</h3>
+    <div class="gl-tools">
+      <input class="hst-in gl-find" id="gl-find" type="search" placeholder="Find a list" aria-label="Find a list" data-clean>
+      <div class="gl-chips" role="group" aria-label="Filter">
+        <button type="button" class="gl-chip" data-filter="shown" id="gl-chip-shown"></button>
+        <button type="button" class="gl-chip on" data-filter="all" id="gl-chip-all"></button>
+      </div>
+    </div>
+    <div class="gl-head-row" aria-hidden="true"><span>List</span><span>Show</span><span>Primary</span></div>
+    <div id="gl-rows"></div>
+    <div class="gl-none" id="gl-none" hidden>No lists match.</div>
+  </div>
+  <div class="gl-bar" id="gl-bar" hidden>
+    <span class="gl-sum" id="gl-sum"></span>
+    <button type="button" class="hst-btn ghost" id="gl-cancel">Cancel</button>
+    <button type="button" class="hst-btn" id="gl-save">Save</button>
+  </div>
+</form>
+
+{{ state|json_script:"gl-settings" }}
+<script src="{% static 'groceries/settings.js' %}" defer></script>
+{% endblock %}
