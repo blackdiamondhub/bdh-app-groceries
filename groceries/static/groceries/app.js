@@ -459,8 +459,8 @@
     popEl.innerHTML = html;
     popEl.hidden = false;
     dimEl.hidden = false;
-    var first = popEl.querySelector('button, a');
-    if (first) first.focus({preventScroll: true});
+    // Focus the dialog, not its first option: a tap shouldn't leave a ring on "Put back" or a list.
+    popEl.focus({preventScroll: true});
   }
   function closePop() {
     popEl.hidden = true;

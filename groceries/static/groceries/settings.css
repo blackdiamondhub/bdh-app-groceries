@@ -32,7 +32,8 @@
 .gl-sum { flex: 1 1 260px; font-size: 15px; line-height: 1.4; }
 .gl-sum.bad { color: var(--red); }
 @media (max-width: 520px) {
-  .gl-row, .gl-head-row { grid-template-columns: 1fr 60px 52px; gap: 8px; padding-left: 16px; padding-right: 12px; }
+  .gl-row, .gl-head-row { grid-template-columns: 1fr 60px 64px; gap: 8px; padding-left: 16px; padding-right: 12px; }
+  .gl-head-row { letter-spacing: .08em; }
   .gl-tools { padding: 12px 16px; }
   .gl-bar .hst-btn { flex: 1; }
 }

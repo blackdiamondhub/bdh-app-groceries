@@ -19,7 +19,7 @@ body.gl-page { color: var(--t); }
 body.gl-page .content-wrapper { padding: 0; }
 .gl svg { display: block; flex: none; }
 .gl { --pad: 40px; --gap: 20px; --cols: 4; --xcols: 4; --row-h: 72px; --fs: 27px; --hit: 64px; --box: 40px;
-  padding: 26px var(--pad) 140px; display: flex; flex-direction: column; gap: 22px; font-family: "Segoe UI", system-ui, Arial, sans-serif; }
+  padding: 26px var(--pad) 140px; display: flex; flex-direction: column; gap: 22px; }
 .visually-hidden { position: absolute !important; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
 
 /* tabs */
@@ -45,7 +45,7 @@ body.gl-page .content-wrapper { padding: 0; }
   text-decoration: none; cursor: pointer; }
 .gl-btn svg { width: 30px; height: 30px; }
 html.theme-night .gl-btn { border: 2px solid var(--acc); }
-.gl-btn[disabled] { background: transparent; border: 2px solid rgba(255,255,255,.22); color: rgba(232,238,245,.6); cursor: default; }
+.gl-btn[disabled], html.theme-night .gl-btn[disabled] { background: transparent; border: 2px solid rgba(255,255,255,.22); color: rgba(232,238,245,.6); cursor: default; }
 .gl-add.off .gl-in { opacity: .6; }
 .gl-sug { position: absolute; left: 0; right: 214px; top: 96px; background: var(--pop); border: 1px solid rgba(255,255,255,.16);
   box-shadow: 0 24px 60px rgba(0,0,0,.55); z-index: 20; overflow: hidden; border-radius: 20px; }
@@ -147,6 +147,8 @@ html.theme-night .gl-item .box { border-color: rgba(243,227,204,.55); }
 .gl-pop .mi { display: flex; align-items: center; gap: 16px; width: 100%; height: 72px; padding: 0 24px; font-size: 26px; text-align: left;
   border: 0; border-top: 1px solid rgba(255,255,255,.08); background: transparent; color: var(--t); font-family: inherit; cursor: pointer; text-decoration: none; }
 .gl-pop .mi:hover { background: rgba(255,255,255,.06); }
+.gl-pop:focus { outline: none; }
+.gl-pop .mi:focus-visible { outline: 3px solid var(--acc); outline-offset: -3px; }
 .gl-pop .mi svg { width: 26px; height: 26px; color: var(--mut); }
 .gl-pop .mi.red { color: #ff9a9a; border-top-color: rgba(255,255,255,.2); }
 .gl-pop .mi.red svg { color: #ff9a9a; }
